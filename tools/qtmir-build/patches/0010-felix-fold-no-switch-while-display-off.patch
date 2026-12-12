@@ -1,0 +1,199 @@
+felix: do not switch panels while the display is off
+
+Black screen twice on 2026-12-12 (14:18, 18:53), both the same way: the phone
+was folded right after the power key had switched the display off (18:53:43
+power key, 18:53:44 display off, 18:53:47 lid closed). The fold re-apply
+stopped the compositor (QtCompositor::stop) and it never started again, not
+when the display came back on and not after 0008's re-apply (which itself did
+not return: no attempt 2). Lomiri's GUI thread kept running; only the display
+configuration stayed stuck, waiting on the system compositor.
+
+The fold watcher now tracks the display power (repowerd's
+DisplayPowerStateChange, already received by OrientationSensor) and does not
+re-apply the configuration while the display is off: the lid change is kept
+("switch deferred") and applied as soon as the display is on again ("display
+on, applying the fold made while it was off"). 0008's check also waits for the
+display to be on instead of re-applying while it is off.
+
+v2: a deferred unfold (19:02:35) came up portrait on the inner panel with the
+"(sensor)" orientation: right after the display comes on the orientation
+sensor has only just been restarted and its reading can be old. For a lid
+change applied after the display came on, the moved screen skips the sensor
+and takes the previous panel's orientation (closed upright -> open landscape);
+the sensor still turns it afterwards if the phone is held otherwise.
+
+Against qtmir ubports/24.04-2.x with 0001-0009 applied.
+
+diff -ru a/src/platforms/mirserver/orientationsensor.cpp b/src/platforms/mirserver/orientationsensor.cpp
+--- a/src/platforms/mirserver/orientationsensor.cpp	2026-12-12 18:57:29.278754015 +0000
++++ b/src/platforms/mirserver/orientationsensor.cpp	2026-12-12 19:05:40.539802630 +0000
+@@ -22,10 +22,27 @@
+ #include <QtSensors/QOrientationReading>
+ #include <QtSensors/QOrientationSensor>
+ #include <QDateTime>
++#include <atomic>
+ 
+ // Used by tests
+ bool OrientationSensor::skipDBusRegistration = false;
+ 
++// felix: whether the display is on (repowerd's DisplayPowerStateChange), for
++// the fold watcher (another thread): a panel switch is not applied while the
++// display is off.
++namespace qtmir {
++static std::atomic<bool> displayOn{true};
++bool qtmirDisplayOn() { return displayOn.load(); }
++
++// felix: when a lid change made while the display was off is applied (just
++// after the display came on), the sensor has only just been restarted and its
++// reading can be old; the moved screen then uses the previous panel's
++// orientation instead (see PlatformScreen::rebindToOutput).
++static std::atomic<qint64> deferredSwitchMs{0};
++void qtmirMarkDeferredSwitch() { deferredSwitchMs = QDateTime::currentMSecsSinceEpoch(); }
++bool qtmirDeferredSwitch() { return QDateTime::currentMSecsSinceEpoch() - deferredSwitchMs.load() < 2000; }
++}
++
+ OrientationSensor::OrientationSensor(QObject *parent)
+     : QObject(parent)
+     , m_orientationSensor(nullptr)
+@@ -38,6 +55,7 @@
+ void OrientationSensor::onDisplayPowerStateChanged(int status, int /*reason*/)
+ {
+     qCDebug(QTMIR_SENSOR_MESSAGES) << "OrientationSensor::onDisplayPowerStateChanged";
++    qtmir::displayOn = (status != 0);
+     if (m_orientationSensor != nullptr) {
+         if (status)
+             start();
+diff -ru a/src/platforms/mirserver/platformscreen.cpp b/src/platforms/mirserver/platformscreen.cpp
+--- a/src/platforms/mirserver/platformscreen.cpp	2026-12-12 19:05:40.631168805 +0000
++++ b/src/platforms/mirserver/platformscreen.cpp	2026-12-12 19:05:40.647377292 +0000
+@@ -23,6 +23,7 @@
+ 
+ namespace qtmir {
+ bool qtmirFoldablePanels();
++bool qtmirDeferredSwitch();
+ void qtmirPanelFramePosted(bool inner, int framesPosted);
+ }
+ 
+@@ -439,14 +440,15 @@
+ 
+     // Orientation on the new panel, without waiting for the sensor (it is off
+     // while the screen is off, and stopped by the compositor for the switch):
+-    // 1. the sensor's reading if it ran in the last 2 s;
++    // 1. the sensor's reading if it ran in the last 2 s (not for a lid change
++    //    made while the display was off: the sensor has just been restarted);
+     // 2. else the reading that matches the previous panel's orientation;
+     // 3. else the panel's usual one (QTMIR_INNER_FOLD_ORIENTATION, default
+     //    invertedlandscape; QTMIR_COVER_FOLD_ORIENTATION, default portrait).
+     // A later sensor reading still turns it if the phone is held otherwise.
+     Qt::ScreenOrientation orientation;
+     const char *source = "panel default";
+-    if (orientationSensor
++    if (orientationSensor && !qtmir::qtmirDeferredSwitch()
+             && orientationForReading(orientationSensor->freshReading(2000), &orientation)) {
+         source = "sensor";
+     } else if (orientationForReading(previousReading, &orientation)) {
+diff -ru a/src/platforms/mirserver/screenscontroller.cpp b/src/platforms/mirserver/screenscontroller.cpp
+--- a/src/platforms/mirserver/screenscontroller.cpp	2026-12-12 18:57:29.057536699 +0000
++++ b/src/platforms/mirserver/screenscontroller.cpp	2026-12-12 19:05:40.540770335 +0000
+@@ -42,7 +42,7 @@
+ 
+ namespace mg = mir::graphics;
+ 
+-namespace qtmir { bool qtmirFoldablePanels(); bool qtmirCompositing(); }
++namespace qtmir { bool qtmirFoldablePanels(); bool qtmirCompositing(); bool qtmirDisplayOn(); void qtmirMarkDeferredSwitch(); }
+ 
+ // Foldables (QTMIR_FOLDABLE_PANELS=1): watch the lid switch of the Hall sensor
+ // input device and re-apply the display configuration when the phone is folded
+@@ -202,6 +202,12 @@
+             }
+             if (m_stop || qtmir::qtmirCompositing())
+                 return;
++            if (!qtmir::qtmirDisplayOn()) {
++                // felix: never re-apply while the display is off (that is what
++                // leaves the compositor stopped); check again once it is on
++                attempt--;
++                continue;
++            }
+             qWarning().nospace() << "qtmir.fold: compositor still stopped " << checkMs
+                                  << " ms after the switch, re-applying display configuration (attempt "
+                                  << attempt << ")";
+@@ -211,6 +217,13 @@
+             qWarning("qtmir.fold: compositor still stopped, giving up");
+     }
+ 
++    void switchPanels(int fd)
++    {
++        m_onFoldChanged();
++        runSwitchCommand();
++        checkCompositorRestarted(fd);
++    }
++
+     void run()
+     {
+         int fd = -1;
+@@ -229,7 +242,7 @@
+             }
+ 
+             pollfd pfd{fd, POLLIN, 0};
+-            const int r = ::poll(&pfd, 1, 500);
++            const int r = ::poll(&pfd, 1, m_pending ? 100 : 500);
+             if (r < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                 ::close(fd);            // device went away
+                 fd = -1;
+@@ -238,6 +251,18 @@
+             if (r == 0) {
+                 if (last == 1)
+                     mirrorBrightness();
++                if (m_pending && qtmir::qtmirDisplayOn()) {
++                    // felix: a fold/unfold while the display was off: switch now
++                    m_pending = false;
++                    const int now = lidState(fd);
++                    if (now >= 0 && now != last) {
++                        last = now;
++                        qInfo().nospace() << "qtmir.fold: display on, applying the "
++                                          << (now ? "fold" : "unfold") << " made while it was off";
++                        qtmir::qtmirMarkDeferredSwitch();
++                        switchPanels(fd);
++                    }
++                }
+                 continue;
+             }
+ 
+@@ -255,14 +280,25 @@
+                 ? qEnvironmentVariableIntValue("QTMIR_FOLD_SETTLE_MS") : 300;
+             sleepFor(settleMs);
+             const int now = lidState(fd);
+-            if (now < 0 || now == last)
++            if (now < 0 || now == last) {
++                m_pending = false;
++                continue;
++            }
++            if (!qtmir::qtmirDisplayOn()) {
++                // felix: re-applying the display configuration while the
++                // display is off left the compositor stopped for good (black
++                // screen, 2026-12-12 14:18 and 18:53): wait until it is on.
++                if (!m_pending)
++                    qInfo().nospace() << "qtmir.fold: lid " << (now ? "closed" : "open")
++                                      << " while the display is off, switch deferred";
++                m_pending = true;
+                 continue;
++            }
++            m_pending = false;
+             last = now;
+             qInfo().nospace() << "qtmir.fold: lid " << (now ? "closed" : "open")
+                               << ", re-applying display configuration";
+-            m_onFoldChanged();
+-            runSwitchCommand();
+-            checkCompositorRestarted(fd);
++            switchPanels(fd);
+         }
+         if (fd >= 0)
+             ::close(fd);
+@@ -270,6 +306,7 @@
+ 
+     std::function<void()> m_onFoldChanged;
+     std::atomic<bool> m_stop{false};
++    bool m_pending{false};      // felix: a lid change waits for the display to be on
+     std::thread m_thread;
+     static std::atomic<int> s_instances;
+ };

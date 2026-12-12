@@ -1,0 +1,196 @@
+shell: no rotation animation when the screen moves to the other panel
+
+With qtmir 0009 (QTMIR_FOLD_KEEP_SCREEN=1) a fold/unfold no longer creates a
+new screen: the same screen moves to the other panel, the window changes size
+and the orientation changes (cover portrait <-> inner landscape).
+
+v1 (RotationStates only) removed the animation, but closing the phone left the
+cover panel in landscape: qtmir reported portrait, but OrientedShell's
+Screen.orientationUpdateMask (the shell's supported orientations for the inner
+panel) made Qt drop it, and acceptedOrientationAngle "stays where we are" for an
+orientation the shell does not support.
+
+v2: OrientedShell.felixPanelSwitch is true for 1 s after a window size change.
+Meanwhile, as at the start-up of a new shell: update mask 15, the reported
+orientation is taken as it is (also with the rotation lock on, which was set
+for the other panel) and accepted in acceptedOrientationAngle. RotationStates
+applies it at once (no 1 ms timer) and without animation.
+
+v3: closing still left the cover in landscape (and every later switch wrong)
+until the phone was turned: Qt had dropped the portrait report under the old
+mask and a repeated sensor reading is "no change" for Qt. The update mask is
+now always all four orientations (a literal 15 is refused by QML as an
+unknown enumeration); acceptedOrientationAngle already keeps the current angle for an
+unsupported orientation. Debug lines "qml: felix: panel switch ..." and
+"qml: felix: physical orientation ...".
+
+v4: the shell still ended one switch behind (log 18:14: state "0" but
+shell.orientationAngle 90 after closing). RotationStates had started the
+transition directly from onRequestedOrientationAngleChanged; the
+ImmediateRotationAction's rotationAngle binding still had the old value. Back to
+the 1 ms stateUpdateTimer (upstream behaviour). Safety net: when the 1 s panel
+switch ends, if the state or shell.orientationAngle differs from the requested
+angle, it is applied directly ("felix: rotation after panel switch ..."). 
+v5 (tested OK 2026-12-12 18:18, every switch at the right angle): debug lines
+removed (only the safety-net log stays). Rotation lock unchanged from v4
+(ignored for the 1 s of a panel switch): Sandro is happy with it as it is.
+
+Overlay: usr/share/lomiri/OrientedShell.qml, usr/share/lomiri/Rotation/RotationStates.qml
+
+diff -ru a/usr/share/lomiri/OrientedShell.qml b/usr/share/lomiri/OrientedShell.qml
+--- a/usr/share/lomiri/OrientedShell.qml	2026-12-12 18:28:01.747413522 +0000
++++ b/usr/share/lomiri/OrientedShell.qml	2026-12-12 18:28:01.752691354 +0000
+@@ -44,12 +44,34 @@
+     property bool felixReady: false
+     opacity: felixReady ? 1 : 0
+     property alias screenIndex: shell.screenIndex
++
++    // felix (qtmir QTMIR_FOLD_KEEP_SCREEN): on a fold/unfold this same shell
++    // moves to the other panel: the window changes size and qtmir reports the
++    // orientation for the new panel. For 1 s after a size change, take that
++    // orientation as it is, as a new shell does at start-up: accept it even if
++    // the app or the shell would not rotate to it, and ignore the rotation lock
++    // (it was set for the other panel). RotationStates applies it without
++    // animation.
++    property bool felixPanelSwitch: false
++    Timer {
++        id: felixPanelSwitchTimer
++        interval: 1000
++        onTriggered: root.felixPanelSwitch = false
++    }
++    function felixStartPanelSwitch() {
++        if (width <= 0 || height <= 0)
++            return;
++        felixPanelSwitch = true;
++        felixPanelSwitchTimer.restart();
++        orientation = physicalOrientation;
++    }
++    onHeightChanged: felixStartPanelSwitch()
+     Connections {
+         target: screen
+         function onFormFactorChanged() { calculateUsageMode(); }
+     }
+ 
+-    onWidthChanged: calculateUsageMode();
++    onWidthChanged: { calculateUsageMode(); felixStartPanelSwitch(); }
+     property var overrideDeviceName: Screens.count > 1 ? "desktop" : false
+ 
+     DeviceConfiguration {
+@@ -178,7 +200,7 @@
+ 
+     property int orientation
+     onPhysicalOrientationChanged: {
+-        if (!orientationLocked) {
++        if (!orientationLocked || felixPanelSwitch) {
+             orientation = physicalOrientation;
+         } else {
+             if (orientation !== physicalOrientation && !shell.showingGreeter) {
+@@ -251,12 +273,19 @@
+     // felix: until the shell knows its supported orientations (0 while it
+     // loads), let every sensor change through: with a mask of 0, Qt holds the
+     // orientation of a new screen back until the shell has loaded
+-    QtQuickWindow.Screen.orientationUpdateMask: supportedOrientations !== 0 ? supportedOrientations : 15
++    // felix: always 15. With the shell's supported orientations as the mask,
++    // Qt drops a reported orientation outside it and does not deliver it
++    // again later (a repeated sensor reading is "no change"), so after a
++    // panel switch the shell kept the other panel's orientation until the
++    // phone was turned. acceptedOrientationAngle below already keeps the
++    // current angle when the orientation is not supported.
++    QtQuickWindow.Screen.orientationUpdateMask: Qt.PortraitOrientation | Qt.LandscapeOrientation
++        | Qt.InvertedPortraitOrientation | Qt.InvertedLandscapeOrientation
+ 
+     property int acceptedOrientationAngle: {
+         // felix: while the shell is still loading (supported orientations 0),
+         // follow the sensor instead of staying at angle 0
+-        if (supportedOrientations === 0 || (orientation & supportedOrientations)) {
++        if (felixPanelSwitch || supportedOrientations === 0 || (orientation & supportedOrientations)) {
+             return QtQuickWindow.Screen.angleBetween(orientations.native_, orientation);
+         } else if (shell.orientation & supportedOrientations) {
+             // stay where we are
+diff -ru a/usr/share/lomiri/Rotation/RotationStates.qml b/usr/share/lomiri/Rotation/RotationStates.qml
+--- a/usr/share/lomiri/Rotation/RotationStates.qml	2026-12-12 18:28:01.749892175 +0000
++++ b/usr/share/lomiri/Rotation/RotationStates.qml	2026-12-12 18:28:01.751336473 +0000
+@@ -65,6 +65,51 @@
+             d.revealTimer.start();
+         }
+ 
++        // felix (qtmir QTMIR_FOLD_KEEP_SCREEN): on a fold/unfold the same screen
++        // moves to the other panel, so the window changes size and the
++        // orientation changes too. Apply the new orientation at once, without
++        // the rotation animation, as on a new screen.
++        // OrientedShell.felixPanelSwitch is true for 1 s after the size change.
++        readonly property bool panelSwitch: root.orientedShell.felixPanelSwitch
++        onPanelSwitchChanged: {
++            if (panelSwitch) {
++                d.tryUpdateState();
++            } else if (root.state !== d.requestedOrientationAngle.toString()) {
++                // felix: the switch ended with the shell still at another
++                // angle: apply the requested one now, without animation
++                console.log("felix: rotation after panel switch: state", root.state,
++                            "requested", d.requestedOrientationAngle, "transitioning", d.transitioning);
++                d.forceUpdate = true;
++                d.tryUpdateState();
++                d.forceUpdate = false;
++            } else if (!d.transitioning && root.shell.orientationAngle !== d.requestedOrientationAngle) {
++                // felix: safety net: state right but the shell drawn at another angle
++                console.log("felix: rotation after panel switch: shell angle", root.shell.orientationAngle,
++                            "requested", d.requestedOrientationAngle, "- fixing");
++                d.applyAngle(d.requestedOrientationAngle);
++            }
++        }
++        property bool forceUpdate: false
++        // felix: same as UpdateShellTransformations + updateFocusedAppOrientation
++        function applyAngle(rotationAngle) {
++            var shell = root.shell;
++            var orientedShell = root.orientedShell;
++            shell.orientationAngle = rotationAngle;
++            shell.transformRotationAngle = rotationAngle;
++            if (rotationAngle === 90 || rotationAngle === 270) {
++                shell.width = Qt.binding(function() { return orientedShell.height; });
++                shell.height = Qt.binding(function() { return orientedShell.width; });
++            } else {
++                shell.width = Qt.binding(function() { return orientedShell.width; });
++                shell.height = Qt.binding(function() { return orientedShell.height; });
++            }
++            shell.x = Qt.binding(function() { return (orientedShell.width - shell.width) / 2; });
++            shell.y = Qt.binding(function() { return (orientedShell.height - shell.height) / 2; });
++            shell.transformOriginX = Qt.binding(function() { return shell.width / 2; });
++            shell.transformOriginY = Qt.binding(function() { return shell.height / 2; });
++            shell.updateFocusedAppOrientation();
++        }
++
+         property bool transitioning: false
+         onTransitioningChanged: {
+             d.tryUpdateState();
+@@ -81,6 +126,10 @@
+         // To avoid this mess we update the state in the next event loop iteration, ensuring a clean
+         // call stack.
+         onRequestedOrientationAngleChanged: {
++            // felix: always through the timer, also during a panel switch:
++            // called directly, the transition started with the old value of
++            // its rotationAngle binding (ImmediateRotationAction), so the
++            // shell turned to the previous panel's angle (one switch behind).
+             stateUpdateTimer.start();
+         }
+         property Timer revealTimer: Timer {
+@@ -94,7 +143,9 @@
+         }
+ 
+         function tryUpdateState() {
+-            if (d.transitioning || (!d.startingUp && !root.orientedShell.orientationChangesEnabled)) {
++            if ((d.transitioning && !d.forceUpdate)
++                    || (!d.startingUp && !d.panelSwitch && !d.forceUpdate
++                        && !root.orientedShell.orientationChangesEnabled)) {
+                 return;
+             }
+ 
+@@ -143,7 +194,8 @@
+         // there would be no guarantee in the order of the binding updates, which could then
+         // cause the wrong transitions to be chosen for the state changes.
+         function resolveAnimationType() {
+-            if (d.startingUp) {
++            if (d.startingUp || d.panelSwitch || d.forceUpdate) {
++                // felix: also on a panel switch (see panelSwitch)
+                 // During start up, initial property values are still settling while we're still
+                 // to render the very first frame
+                 d.animationType = d.noAnimation;

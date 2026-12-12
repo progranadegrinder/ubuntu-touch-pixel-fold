@@ -1,0 +1,306 @@
+felix: keep the shell's screen when the phone is folded or unfolded
+
+Every fold/unfold deleted the screen of the panel going out of use and created
+a new one for the panel coming into use. Lomiri then built a whole new shell
+for the new QScreen (ShellScreen), ~1.0-1.35 s of the ~1.6 s switch measured
+on 2026-12-12, and focus went back to a UT app (a Waydroid window in front
+ended behind the terminal).
+
+With QTMIR_FOLD_KEEP_SCREEN=1 (and QTMIR_FOLDABLE_PANELS=1) ScreensModel moves
+the existing PlatformScreen to the output coming into use
+(PlatformScreen::rebindToOutput: output id, type, size, modes, geometry, native
+and current orientation from the sensor, panel-on frame count reset). Qt and
+Lomiri see a geometry + orientation change of the same QScreen, so the shell
+and its windows stay. Log: "felix: screen moved from output A to B".
+Unset or 0: the old behaviour.
+
+
+v2 (2026-12-12): the screen was moved while the orientation sensor is stopped
+(ScreensModel stops it for the switch), so it had no reading and fell back to
+portrait; the shell then turned to landscape a moment later. OrientationSensor
+now keeps the last reading and currentReading() returns it while stopped.
+
+v3 (2026-12-12): the sensor is also off while the screen is off, so its last
+reading can be old when the phone is opened from standby. The moved screen now
+takes the sensor's reading only if the sensor ran within 2 s, else the panel's
+usual orientation: QTMIR_INNER_FOLD_ORIENTATION (default invertedlandscape)
+and QTMIR_COVER_FOLD_ORIENTATION (default portrait). A later reading still
+turns it if the phone is held otherwise.
+
+v4: before the panel default, use the sensor reading that matches the previous
+panel's orientation (closed upright -> open landscape, closed held sideways ->
+open upright). Order: sensor if it ran in the last 2 s, previous panel, panel
+default. Log "(sensor)", "(previous panel)" or "(panel default)".
+
+Against qtmir ubports/24.04-2.x with 0001-0008 applied.
+
+diff -ru a/src/platforms/mirserver/orientationsensor.cpp b/src/platforms/mirserver/orientationsensor.cpp
+--- a/src/platforms/mirserver/orientationsensor.cpp	2026-12-12 17:35:24.744055916 +0000
++++ b/src/platforms/mirserver/orientationsensor.cpp	2026-12-12 17:39:45.221912240 +0000
+@@ -21,6 +21,7 @@
+ // Qt sensors
+ #include <QtSensors/QOrientationReading>
+ #include <QtSensors/QOrientationSensor>
++#include <QDateTime>
+ 
+ // Used by tests
+ bool OrientationSensor::skipDBusRegistration = false;
+@@ -59,11 +60,22 @@
+ 
+ void OrientationSensor::stop() {
+     if (m_orientationSensor != nullptr) {
+-        if (m_orientationSensor->isActive())
++        if (m_orientationSensor->isActive()) {
++            m_lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+             m_orientationSensor->stop();
++        }
+     }
+ }
+ 
++QOrientationReading::Orientation OrientationSensor::freshReading(qint64 maxAgeMs) const
++{
++    if (m_orientationSensor && m_orientationSensor->isActive())
++        return currentReading();
++    if (QDateTime::currentMSecsSinceEpoch() - m_lastActiveMs <= maxAgeMs)
++        return m_lastReading;
++    return QOrientationReading::Undefined;
++}
++
+ void OrientationSensor::enable() {
+     m_enabled = true;
+     startIfNeeded();
+@@ -73,9 +85,14 @@
+ // panel switch on a foldable) start in the current orientation.
+ QOrientationReading::Orientation OrientationSensor::currentReading() const
+ {
+-    if (m_orientationSensor && m_orientationSensor->isActive() && m_orientationSensor->reading())
++    if (m_orientationSensor && m_orientationSensor->isActive() && m_orientationSensor->reading()
++            && m_orientationSensor->reading()->orientation() != QOrientationReading::Undefined)
+         return m_orientationSensor->reading()->orientation();
+-    return QOrientationReading::Undefined;
++    // The compositor stops the sensor while a fold switch reconfigures the
++    // screens (QTMIR_FOLD_KEEP_SCREEN moves the screen right then): use the
++    // last reading. The hinge half with the sensor does not turn when the
++    // phone is opened, so it is still right.
++    return m_lastReading;
+ }
+ 
+ // Make sure we dont start/enable the sensor or dbus if it's not needed
+@@ -86,6 +103,8 @@
+         QObject::connect(m_orientationSensor, &QOrientationSensor::readingChanged,
+                         this, [this]() {
+                         qCDebug(QTMIR_SENSOR_MESSAGES) << "OrientationSensor::readingChanged";
++                        if (m_orientationSensor->reading()->orientation() != QOrientationReading::Undefined)
++                            m_lastReading = m_orientationSensor->reading()->orientation();
+                         Q_EMIT onOrientationChanged(m_orientationSensor->reading()->orientation()); });
+ 
+         if (!skipDBusRegistration) {
+diff -ru a/src/platforms/mirserver/orientationsensor.h b/src/platforms/mirserver/orientationsensor.h
+--- a/src/platforms/mirserver/orientationsensor.h	2026-12-12 17:35:24.741847734 +0000
++++ b/src/platforms/mirserver/orientationsensor.h	2026-12-12 17:39:45.220174492 +0000
+@@ -32,6 +32,9 @@
+     void enable();
+     // felix: the last reading, or Undefined if the sensor has none yet.
+     QOrientationReading::Orientation currentReading() const;
++    // felix: the current reading only if the sensor ran within maxAgeMs,
++    // else Undefined (the sensor is off while the screen is off)
++    QOrientationReading::Orientation freshReading(qint64 maxAgeMs) const;
+ 
+     // To make it testable
+     static bool skipDBusRegistration;
+@@ -50,4 +53,7 @@
+     QDBusInterface *m_unityScreen;
+     bool m_enabled;
+     bool m_started;
++    // felix: kept while the sensor is stopped (it is stopped during a fold switch)
++    QOrientationReading::Orientation m_lastReading{QOrientationReading::Undefined};
++    qint64 m_lastActiveMs{0};   // felix: when the sensor was last seen running
+  };
+\ No newline at end of file
+diff -ru a/src/platforms/mirserver/platformscreen.cpp b/src/platforms/mirserver/platformscreen.cpp
+--- a/src/platforms/mirserver/platformscreen.cpp	2026-12-12 17:25:29.334858461 +0000
++++ b/src/platforms/mirserver/platformscreen.cpp	2026-12-12 17:44:38.593230452 +0000
+@@ -380,6 +380,90 @@
+     }
+ }
+ 
++// felix: the orientation a panel is normally used in (see rebindToOutput)
++Qt::ScreenOrientation PlatformScreen::panelDefaultOrientation() const
++{
++    const QByteArray value = qgetenv(internalDisplay() ? "QTMIR_INNER_FOLD_ORIENTATION"
++                                                       : "QTMIR_COVER_FOLD_ORIENTATION").toLower();
++    const QByteArray v = !value.isEmpty() ? value
++                       : (internalDisplay() ? QByteArray("invertedlandscape") : QByteArray("portrait"));
++    if (v == "landscape") return Qt::LandscapeOrientation;
++    if (v == "invertedlandscape") return Qt::InvertedLandscapeOrientation;
++    if (v == "invertedportrait") return Qt::InvertedPortraitOrientation;
++    return Qt::PortraitOrientation;
++}
++
++// felix (QTMIR_FOLD_KEEP_SCREEN=1): on a fold/unfold the screen of the panel
++// going out of use is moved to the panel coming into use, instead of being
++// deleted and a new one created. Qt and the shell then see a geometry and
++// orientation change of the same QScreen: Lomiri keeps its shell (no ~1 s
++// rebuild) and the focused app keeps the focus.
++void PlatformScreen::rebindToOutput(const mir::graphics::DisplayConfigurationOutput &output,
++                                    const std::shared_ptr<OrientationSensor> &orientationSensor)
++{
++    const auto oldId = m_displayId.output_id.as_value();
++
++    // The sensor reading that matches the orientation the previous panel had
++    // (with that panel's sensor rotation/mirroring). The hinge half with the
++    // sensor does not turn when the phone is opened or closed, so the same
++    // reading gives the right orientation on the new panel: closed upright ->
++    // open landscape, closed held sideways -> open upright.
++    QOrientationReading::Orientation previousReading = QOrientationReading::Undefined;
++    {
++        static const QOrientationReading::Orientation all[4] = {
++            QOrientationReading::TopUp, QOrientationReading::LeftUp,
++            QOrientationReading::TopDown, QOrientationReading::RightUp };
++        for (auto r : all) {
++            Qt::ScreenOrientation o;
++            if (orientationForReading(r, &o) && o == m_currentOrientation) {
++                previousReading = r;
++                break;
++            }
++        }
++    }
++
++    setMirDisplayConfiguration(output, true);   // id, type, size, modes, geometry (+ Qt notified)
++    m_framesPosted = 0;                          // panel-on counting restarts on the new panel
++
++    m_nativeOrientation = (m_geometry.width() >= m_geometry.height())
++        ? Qt::LandscapeOrientation : Qt::PortraitOrientation;
++    QByteArray nativeOrientation;
++    if (internalDisplay() && !(nativeOrientation = qgetenv("NATIVE_ORIENTATION")).isEmpty()) {
++        nativeOrientation = nativeOrientation.toLower();
++        if (nativeOrientation == "portrait") {
++            m_nativeOrientation = Qt::PortraitOrientation;
++        } else if (nativeOrientation == "landscape") {
++            m_nativeOrientation = Qt::LandscapeOrientation;
++        }
++    }
++
++    // Orientation on the new panel, without waiting for the sensor (it is off
++    // while the screen is off, and stopped by the compositor for the switch):
++    // 1. the sensor's reading if it ran in the last 2 s;
++    // 2. else the reading that matches the previous panel's orientation;
++    // 3. else the panel's usual one (QTMIR_INNER_FOLD_ORIENTATION, default
++    //    invertedlandscape; QTMIR_COVER_FOLD_ORIENTATION, default portrait).
++    // A later sensor reading still turns it if the phone is held otherwise.
++    Qt::ScreenOrientation orientation;
++    const char *source = "panel default";
++    if (orientationSensor
++            && orientationForReading(orientationSensor->freshReading(2000), &orientation)) {
++        source = "sensor";
++    } else if (orientationForReading(previousReading, &orientation)) {
++        source = "previous panel";
++    } else {
++        orientation = panelDefaultOrientation();
++    }
++    m_currentOrientation = orientation;
++    QWindowSystemInterface::handleScreenOrientationChange(screen(), m_currentOrientation);
++    Q_EMIT orientationChanged();
++
++    qCDebug(QTMIR_SCREENS) << "felix: screen moved from output" << oldId << "to"
++                           << m_displayId.output_id.as_value() << name() << m_geometry
++                           << "orientation" << m_currentOrientation
++                           << "(" << source << ")";
++}
++
+ // Foldables with two built-in panels (QTMIR_FOLDABLE_PANELS=1): the cover panel
+ // is reported as DisplayPort, but it is built in and should follow the
+ // accelerometer too.
+diff -ru a/src/platforms/mirserver/platformscreen.h b/src/platforms/mirserver/platformscreen.h
+--- a/src/platforms/mirserver/platformscreen.h	2026-12-12 17:25:29.336871269 +0000
++++ b/src/platforms/mirserver/platformscreen.h	2026-12-12 17:39:45.223049232 +0000
+@@ -116,6 +116,9 @@
+     void removeWindow(ScreenPlatformWindow *window);
+ 
+     void setMirDisplayConfiguration(const mir::graphics::DisplayConfigurationOutput &, bool notify = true);
++    // felix: move this screen (and the shell window on it) to another output
++    void rebindToOutput(const mir::graphics::DisplayConfigurationOutput &,
++                        const std::shared_ptr<OrientationSensor> &);
+     void setMirDisplayBuffer(mir::graphics::DisplayBuffer *, mir::graphics::DisplaySyncGroup *);
+     void swapBuffers();
+     void makeCurrent();
+@@ -128,6 +131,7 @@
+     bool sensorMirrored() const;
+     bool orientationForReading(QOrientationReading::Orientation reading,
+                                Qt::ScreenOrientation *orientation) const;
++    Qt::ScreenOrientation panelDefaultOrientation() const;
+ 
+     bool m_used;
+     QRect m_geometry;
+diff -ru a/src/platforms/mirserver/screensmodel.cpp b/src/platforms/mirserver/screensmodel.cpp
+--- a/src/platforms/mirserver/screensmodel.cpp	2026-12-12 17:25:29.332643843 +0000
++++ b/src/platforms/mirserver/screensmodel.cpp	2026-12-12 17:25:29.377815563 +0000
+@@ -44,6 +44,13 @@
+ namespace qtmir {
+ bool qtmirFoldablePanels();
+ 
++// felix: move the shell's screen between the panels instead of re-creating it
++static bool qtmirFoldKeepScreen()
++{
++    static const bool keep = qtmirFoldablePanels() && qgetenv("QTMIR_FOLD_KEEP_SCREEN") == "1";
++    return keep;
++}
++
+ // felix: whether the compositor runs, for the fold watcher (other thread)
+ static std::atomic<bool> compositorRunning{false};
+ bool qtmirCompositing() { return compositorRunning.load(); }
+@@ -135,14 +142,44 @@
+     QList<PlatformScreen*> newScreenList;
+     QList<PlatformScreen*> oldScreenList = m_screenList;
+     QHash<ScreenPlatformWindow*, PlatformScreen*> windowMoveList;
++    int reboundCount = 0;
+     m_screenList.clear();
+ 
++    // felix: outputs that will still have a screen of their own after this update
++    QList<mg::DisplayConfigurationOutputId> keptIds;
++    if (qtmir::qtmirFoldKeepScreen()) {
++        displayConfig->for_each_output([&keptIds](const mg::DisplayConfigurationOutput &output) {
++            if (output.connected && output.used)
++                keptIds.append(output.id);
++        });
++    }
++
+     displayConfig->for_each_output(
+-        [this, &oldScreenList, &newScreenList, &windowMoveList](const mg::DisplayConfigurationOutput &output) {
++        [this, &oldScreenList, &newScreenList, &windowMoveList, &reboundCount, &keptIds](const mg::DisplayConfigurationOutput &output) {
+             // On foldables only the panel in use is exposed to the shell; the other
+             // one is treated as if it were unplugged.
+             if (output.connected && (output.used || !qtmir::qtmirFoldablePanels())) {
+                 PlatformScreen *screen = findScreenWithId(oldScreenList, output.id);
++                if (!screen && output.used && qtmir::qtmirFoldKeepScreen()) {
++                    // felix: take over the screen of the panel going out of use
++                    Q_FOREACH (auto candidate, oldScreenList) {
++                        if (!keptIds.contains(candidate->displayId().output_id)
++                                && canUpdateExistingScreen(candidate, output)) {
++                            const QRect oldGeometry = candidate->geometry();
++                            candidate->rebindToOutput(output, m_orientationSensor);
++                            m_displayListener->remove_display(qtmir::toMirRectangle(oldGeometry));
++                            m_displayListener->add_display(qtmir::toMirRectangle(candidate->geometry()));
++                            oldScreenList.removeAll(candidate);
++                            m_screenList.append(candidate);
++                            reboundCount++;
++                            screen = candidate;
++                            break;
++                        }
++                    }
++                    if (screen) {
++                        return;
++                    }
++                }
+                 if (screen) { // we've already set up this display before
+ 
+                     // Can we re-use the existing Screen?
+@@ -188,7 +225,7 @@
+     );
+ 
+     // Always stop the renderer if screen changes happened
+-    if (wasCompositing && (newScreenList.count() > 0 || oldScreenList.count() > 0)) {
++    if (wasCompositing && (newScreenList.count() > 0 || oldScreenList.count() > 0 || reboundCount > 0)) {
+         m_compositing = false;
+         haltRenderer();
+     }
