@@ -11,3 +11,4 @@ tools/ofono-binder-build/out/
 tools/felix-ims-probe/felix-ims-probe
 tools/*/control
 *.log
+tools/biometry-fp-aidl/out/

@@ -160,7 +160,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 - [x] Cameras (rear and front, on both panels)
 - [x] Deep sleep in standby (battery about 1.7 %/h idle, no SIM)
 - [x] GPS (also for Android apps in Waydroid)
-- [ ] Fingerprint (in progress: sensor service up on every boot; biometryd plugin, enrolment and unlock missing)
+- [x] Fingerprint (enrolment in System Settings and lockscreen unlock, via the AIDL bridge `tools/biometry-fp-aidl`)
 - [x] Waydroid with Android 16 (own build, Mali GPU acceleration, GPS, camera, sleep with the screen off)
 - [ ] UBports Installer support and OTA updates
 - [ ] Submit the device to [devices.ubuntu-touch.io](https://devices.ubuntu-touch.io)
@@ -186,7 +186,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 | eSIM | ✅ (profiles download, install and enable with the USim app; the eSIM registers as SIM 2 next to the SIM tray and receives SMS) |
 | Cameras | ✅ (rear and front on both panels: preview, photos upright in every position) |
 | GPS | ✅ (location service; Android apps in Waydroid get the position too) |
-| Fingerprint | 🟡 (the side sensor's FPC fingerprint service starts on every boot, after `felix-shared-secret` sets up the TEE key that Halium never agreed; enrolment and unlock in Ubuntu Touch are not done yet: biometryd has no plugin for it) |
+| Fingerprint | ✅ (side power-button sensor: enrol in System Settings → Security & Privacy → Biometrics, unlock from the lockscreen. The FPC service starts on every boot after `felix-shared-secret` sets up the TEE key that Halium never agreed; biometryd talks to the AIDL fingerprint HAL through [`tools/biometry-fp-aidl`](tools/biometry-fp-aidl), a new `libbiometry_fp_api.so` (upstream only supports the HIDL HAL). Needs a passcode; wake the screen, then rest the finger on the button without pressing) |
 | Waydroid | 🟡 (Android 16: Mali GPU acceleration, display, Play Store, sound, keyboard, rotation, fold/unfold, GPS, sleep with the screen off, chat notifications kept in the messaging menu; camera; public image without Google apps and how to add them: [docs/14](docs/14-waydroid-public-image.md); optional Magisk for apps that check for root, see [docs/09](docs/09-waydroid-magisk.md); apps that need a Play Integrity verdict do not work, see [docs/09](docs/09-waydroid-magisk.md#apps-that-need-a-play-integrity-verdict--not-possible-in-waydroid)) |
 
 Legend: ✅ working · 🟡 partial · ❌ not working / not tested

@@ -14,8 +14,9 @@ HAL:
 
 | C API | AIDL |
 |---|---|
-| `new` | `IFingerprint/default`, `getSensorProps` → sensor id (waits up to 60 s for the HAL) |
-| `setNotify` / `setActiveGroup(gid)` | `createSession(sensorId, gid, ISessionCallback)` |
+| `new` | returns at once; a background thread waits for `IFingerprint/default` and reads the sensor id with `getSensorProps` |
+| `setNotify` | stores the callbacks (the session is opened by the first request) |
+| `setActiveGroup(gid)` | `createSession(sensorId, gid, ISessionCallback)` |
 | `preEnroll` | `ISession.generateChallenge` (answer from `onChallengeGenerated`) |
 | `enroll(gid, timeout, uid)` | new challenge → `IGatekeeper/default` enroll + verify of a fixed password (same approach as upstream) → `HardwareAuthToken` → `ISession.enroll` |
 | `authenticate(opId, gid)` | `ISession.authenticate` |
@@ -25,6 +26,13 @@ HAL:
 
 Callbacks are mapped back to the HIDL-style ones (`onAuthenticationFailed` →
 authenticated with finger id 0, lockout → `ERROR_LOCKOUT`).
+
+`new` must not block: biometryd only registers `com.ubports.biometryd.Service`
+on D-Bus after it returns, and Lomiri checks `Biometryd.available` once, when
+the greeter starts. The felix HAL comes up about 30 s after boot, so a blocking
+`new` made Lomiri see biometryd as unavailable and the lockscreen never asked
+for a finger. Requests made before the HAL is ready wait up to 2 s and then
+fail; the greeter retries.
 
 On felix the HAL only works after `felix-shared-secret` (TEE auth-token key)
 and `felix-fingerprint-hal` (google-felix overlay) have run at boot.
@@ -39,5 +47,23 @@ m libbiometry_fp_api
 ```
 The AIDL interface libraries are linked statically; if the tree has other
 versions than the ones in `Android.bp`, adjust the `-Vn` suffixes.
+
+## Install
+The google-felix overlay ships the built library and a systemd drop-in:
+```
+/usr/lib/aarch64-linux-gnu/felix-hybris/libbiometry_fp_api.so
+/etc/systemd/system/biometryd.service.d/felix-hybris.conf
+  Environment=HYBRIS_LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/felix-hybris:/system/lib64:/odm/lib64:/vendor/lib64
+```
+Setting `HYBRIS_LD_LIBRARY_PATH` replaces the libhybris default
+(`/system/lib64:/odm/lib64:/vendor/lib64`), so the default is repeated after
+our folder. The root filesystem is read-only, hence a folder under `/usr/lib`
+installed by the image.
+
+## Use
+Set a passcode or passphrase in System Settings → Security & Privacy → Lock
+phone, enrol in Biometrics and turn "Fingerprint" on. The felix sensor is in
+the power button: wake the screen, then rest the finger on the button without
+pressing it.
 
 License: LGPL-3.0 (derived from biometryd).

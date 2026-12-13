@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -72,7 +73,13 @@ struct UHardwareBiometry_ {
     int64_t authId = 0;
     bool removeAllPending = false;   /* remove(gid, 0): enumerate, then remove the list */
 
+    /* the HAL is looked up in a background thread, so that biometryd can
+     * register on D-Bus at once (lomiri only checks Biometryd.available when
+     * it starts, and the felix HAL comes up ~30 s after boot) */
+    bool halReady = false;
+
     bool init();
+    bool waitReady(int ms);
     bool openSession(int32_t userId);
 };
 
@@ -249,8 +256,19 @@ bool UHardwareBiometry_::init()
     return true;
 }
 
+bool UHardwareBiometry_::waitReady(int ms)
+{
+    std::unique_lock<std::mutex> l(m);
+    cv.wait_for(l, std::chrono::milliseconds(ms), [this] { return halReady; });
+    return halReady;
+}
+
 bool UHardwareBiometry_::openSession(int32_t userId)
 {
+    if (!waitReady(2000)) {
+        ALOGW("fingerprint HAL not ready yet");
+        return false;
+    }
     if (session && user == userId)
         return true;
     if (session) {
@@ -325,21 +343,28 @@ UHardwareBiometry u_hardware_biometry_new()
     ABinderProcess_startThreadPool();
 
     auto *self = new UHardwareBiometry_();
-    /* the HAL comes up ~30 s after boot (felix-fingerprint-hal) */
-    for (int i = 0; i < 300; i++) {
-        if (self->init())
-            return hybris_fp_instance = self;
-        ::usleep(200 * 1000);
-    }
-    delete self;
-    return nullptr;
+    /* return at once and wait for the HAL in the background: the felix HAL
+     * comes up ~30 s after boot, and biometryd only registers on D-Bus once
+     * this function returns */
+    std::thread([self] {
+        for (int i = 0; !self->init(); i++) {
+            if (i == 0 || i % 60 == 0)
+                ALOGI("waiting for %s", kFingerprintService);
+            ::usleep(i < 300 ? 200 * 1000 : 1000 * 1000);
+        }
+        std::lock_guard<std::mutex> l(self->m);
+        self->halReady = true;
+        self->cv.notify_all();
+    }).detach();
+    return hybris_fp_instance = self;
 }
 
 uint64_t u_hardware_biometry_setNotify(UHardwareBiometry self, UHardwareBiometryParams *params)
 {
     delete hybris_fp_instance_cb;
     hybris_fp_instance_cb = new UHardwareBiometryCallback_{*params};
-    return self->openSession(self->user) ? kDeviceId : 0;
+    (void) self;         /* the session is opened by the first request */
+    return kDeviceId;
 }
 
 uint64_t u_hardware_biometry_preEnroll(UHardwareBiometry self)
