@@ -6,3 +6,8 @@ tools/*/work/
 # Google repair manual and SBOM: linked in README, not redistributed (137 MB, Google copyright)
 docs/*.pdf
 tools/*/payload/
+tools/ofono-binder-build/src-*/
+tools/ofono-binder-build/out/
+tools/felix-ims-probe/felix-ims-probe
+tools/*/control
+*.log

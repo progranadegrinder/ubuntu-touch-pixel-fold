@@ -1,0 +1,157 @@
+diff --git a/qml/Notifications/Notification.qml b/qml/Notifications/Notification.qml
+index f973884..9637c1e 100644
+--- a/qml/Notifications/Notification.qml
++++ b/qml/Notifications/Notification.qml
+@@ -310,7 +310,7 @@ StyledItem {
+                     anchors.verticalCenter: iconWrapper.verticalCenter
+                     verticalAlignment: Text.AlignVCenter
+                     visible: notification.hideContent
+-                    fontSize: "medium"
++                    fontSize: "large" // felix: easier to read (was medium)
+                     font.weight: Font.Light
+                     color: theme.palette.normal.backgroundSecondaryText
+                     elide: Text.ElideRight
+@@ -333,7 +333,7 @@ StyledItem {
+                             left: parent.left
+                             right: parent.right
+                         }
+-                        fontSize: "medium"
++                        fontSize: "large" // felix: easier to read (was medium)
+                         font.weight: Font.Light
+                         color: theme.palette.normal.backgroundSecondaryText
+                         elide: Text.ElideRight
+@@ -349,7 +349,7 @@ StyledItem {
+                             right: parent.right
+                         }
+                         visible: body != ""
+-                        fontSize: "small"
++                        fontSize: "medium" // felix: easier to read (was small)
+                         font.weight: Font.Light
+                         color: theme.palette.normal.backgroundTertiaryText
+                         wrapMode: Text.Wrap
+diff --git a/qml/Notifications/SwipeToAct.qml b/qml/Notifications/SwipeToAct.qml
+index 10cf26c..096edb3 100644
+--- a/qml/Notifications/SwipeToAct.qml
++++ b/qml/Notifications/SwipeToAct.qml
+@@ -29,13 +29,16 @@ Item {
+     property string rightIconName
+ 
+     property bool clickToAct
++    // felix: the slider of a snap decision (e.g. the incoming call) is 25 % bigger,
++    // easier to hit on the cover panel
++    readonly property real felixScale: 1.25
+ 
+     QtObject {
+         id: priv
+ 
+         property double opacityDelta
+-        readonly property double sliderHeight: units.gu(8)
+-        readonly property double gap: units.gu(1)
++        readonly property double sliderHeight: units.gu(felixScale * 8)
++        readonly property double gap: units.gu(felixScale * 1)
+         readonly property color sliderMainColor: theme.palette.normal.base
+         readonly property color sliderBGColor: theme.palette.normal.background
+         readonly property double halfWay: mouseArea.drag.maximumX / 2
+@@ -109,15 +112,15 @@ Item {
+             backgroundColor: theme.palette.normal.negative
+             aspect: LomiriShape.Flat
+ 
+-            height: units.gu(6)
+-            width: units.gu(6)
++            height: units.gu(felixScale * 6)
++            width: units.gu(felixScale * 6)
+             radius: "medium"
+             opacity: slider.x <= priv.halfWay ? 1.0 : 1.0 - ((slider.x - priv.halfWay) / priv.halfWay)
+ 
+             Icon {
+                 anchors.centerIn: parent
+-                width: units.gu(3.5)
+-                height: units.gu(3.5)
++                width: units.gu(felixScale * 3.5)
++                height: units.gu(felixScale * 3.5)
+                 name: leftIconName
+                 color: "white"
+             }
+@@ -126,18 +129,18 @@ Item {
+         Row {
+             anchors.verticalCenter: parent.verticalCenter
+             anchors.right: slider.left
+-            anchors.rightMargin: units.gu(1.5)
+-            spacing: -units.gu(1)
++            anchors.rightMargin: units.gu(felixScale * 1.5)
++            spacing: -units.gu(felixScale * 1)
+             visible: slider.x === priv.halfWay
+             Icon {
+                 name: "back"
+-                height: units.gu(2.5)
++                height: units.gu(felixScale * 2.5)
+                 color: priv.sliderMainColor
+                 opacity: .5 + priv.opacityDelta
+             }
+             Icon {
+                 name: "back"
+-                height: units.gu(2.5)
++                height: units.gu(felixScale * 2.5)
+                 color: priv.sliderMainColor
+                 opacity: 1 - priv.opacityDelta
+             }
+@@ -189,13 +192,13 @@ Item {
+ 
+             z: 1
+             backgroundColor: priv.sliderMainColor
+-            height: units.gu(6)
+-            width: units.gu(6)
++            height: units.gu(felixScale * 6)
++            width: units.gu(felixScale * 6)
+             aspect: LomiriShape.Flat
+             radius: "medium"
+             Icon {
+                 anchors.fill: parent
+-                anchors.margins: units.gu(1.5)
++                anchors.margins: units.gu(felixScale * 1.5)
+                 name: "grip-large"
+                 color: "white"
+             }
+@@ -204,18 +207,18 @@ Item {
+         Row {
+             anchors.verticalCenter: parent.verticalCenter
+             anchors.left: slider.right
+-            anchors.leftMargin: units.gu(1.5)
+-            spacing: -units.gu(1)
++            anchors.leftMargin: units.gu(felixScale * 1.5)
++            spacing: -units.gu(felixScale * 1)
+             visible: slider.x === priv.halfWay
+             Icon {
+                 name: "next"
+-                height: units.gu(2.5)
++                height: units.gu(felixScale * 2.5)
+                 color: priv.sliderMainColor
+                 opacity: 1 - priv.opacityDelta
+             }
+             Icon {
+                 name: "next"
+-                height: units.gu(2.5)
++                height: units.gu(felixScale * 2.5)
+                 color: priv.sliderMainColor
+                 opacity: 0.5 + priv.opacityDelta
+             }
+@@ -230,15 +233,15 @@ Item {
+             backgroundColor: theme.palette.normal.positive
+             aspect: LomiriShape.Flat
+ 
+-            height: units.gu(6)
+-            width: units.gu(6)
++            height: units.gu(felixScale * 6)
++            width: units.gu(felixScale * 6)
+             radius: "medium"
+             opacity: slider.x >= priv.halfWay ? 1.0 : slider.x / priv.halfWay
+ 
+             Icon {
+                 anchors.centerIn: parent
+-                width: units.gu(3.5)
+-                height: units.gu(3.5)
++                width: units.gu(felixScale * 3.5)
++                height: units.gu(felixScale * 3.5)
+                 name: rightIconName
+                 color: "white"
+             }
