@@ -1,0 +1,26 @@
+// libbiometry_fp_api.so for biometryd (Ubuntu Touch) on AIDL fingerprint HALs.
+// Build inside an Android tree (felix: the waydroid-a16 tree, like
+// felix-shared-secret): copy this folder to vendor/felix-biometry-fp-aidl and
+//   m libbiometry_fp_api
+// The AIDL interface libraries are linked statically so the library does not
+// depend on which versions the device's /vendor ships. If the tree names other
+// versions, adjust the -Vn suffixes to the ones it has (the build error lists them).
+cc_library_shared {
+    name: "libbiometry_fp_api",
+    vendor: true,
+    srcs: ["biometry_fp_aidl_for_hybris.cpp"],
+    local_include_dirs: ["include"],
+    cflags: ["-Wall", "-Werror", "-Wno-unused-parameter"],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+    static_libs: [
+        "android.hardware.biometrics.fingerprint-V3-ndk",
+        "android.hardware.biometrics.common-V3-ndk",
+        "android.hardware.keymaster-V4-ndk",
+        "android.hardware.gatekeeper-V1-ndk",
+        "android.hardware.security.keymint-V3-ndk",
+        "android.hardware.security.secureclock-V1-ndk",
+    ],
+}
