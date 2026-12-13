@@ -155,13 +155,13 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 
 ### Phase 5 — Daily driver & release
 - [x] Cellular: calls, SMS, mobile data (LTE)
-- [ ] VoLTE
+- [ ] VoLTE (in progress: IMS data connection up, modem IMS stack reachable; IMS registration not yet)
 - [x] eSIM: download and enable profiles with the USim app (the eSIM is mapped to slot 2 at boot, [felix-simslots](tools/simslots/))
 - [x] Cameras (rear and front, on both panels)
 - [x] Deep sleep in standby (battery about 1.7 %/h idle, no SIM)
 - [x] GPS (also for Android apps in Waydroid)
-- [ ] Fingerprint
-- [x] Waydroid with Android 16 (own build, Mali GPU acceleration, GPS, sleep with the screen off; camera not yet)
+- [ ] Fingerprint (in progress: sensor service up on every boot; biometryd plugin, enrolment and unlock missing)
+- [x] Waydroid with Android 16 (own build, Mali GPU acceleration, GPS, camera, sleep with the screen off)
 - [ ] UBports Installer support and OTA updates
 - [ ] Submit the device to [devices.ubuntu-touch.io](https://devices.ubuntu-touch.io)
 
@@ -181,11 +181,12 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 | Bluetooth | ✅ (pairing; clean A2DP audio to a speaker/headset, also from Waydroid; calls over Bluetooth not tested) |
 | Audio | ✅ (speaker, microphone, volume keys, in-call earpiece, headset jack) |
 | Calls / SMS | ✅ (calls in and out, earpiece and microphone; SMS received) |
+| VoLTE | 🟡 (research in progress: Ubuntu Touch talks to the modem's Shannon IMS stack and brings up the IMS data connection; the modem does not register to IMS yet, so calls use the 2G/3G fallback — tools in [tools/felix-ims-probe](tools/felix-ims-probe) and [tools/ofono-binder-build](tools/ofono-binder-build)) |
 | Mobile data | ✅ (LTE) |
 | eSIM | ✅ (profiles download, install and enable with the USim app; the eSIM registers as SIM 2 next to the SIM tray and receives SMS) |
 | Cameras | ✅ (rear and front on both panels: preview, photos upright in every position) |
 | GPS | ✅ (location service; Android apps in Waydroid get the position too) |
-| Fingerprint | ❌ |
+| Fingerprint | 🟡 (the side sensor's FPC fingerprint service starts on every boot, after `felix-shared-secret` sets up the TEE key that Halium never agreed; enrolment and unlock in Ubuntu Touch are not done yet: biometryd has no plugin for it) |
 | Waydroid | 🟡 (Android 16: Mali GPU acceleration, display, Play Store, sound, keyboard, rotation, fold/unfold, GPS, sleep with the screen off, chat notifications kept in the messaging menu; camera; public image without Google apps and how to add them: [docs/14](docs/14-waydroid-public-image.md); optional Magisk for apps that check for root, see [docs/09](docs/09-waydroid-magisk.md); apps that need a Play Integrity verdict do not work, see [docs/09](docs/09-waydroid-magisk.md#apps-that-need-a-play-integrity-verdict--not-possible-in-waydroid)) |
 
 Legend: ✅ working · 🟡 partial · ❌ not working / not tested
