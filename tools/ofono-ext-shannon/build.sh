@@ -21,6 +21,7 @@ docker run --rm --platform linux/arm64 -u "$(id -u):$(id -g)" -v "$HERE":/src -v
   strip out/shannonext.so
   gcc -w $CFLAGS test/test_ims.c test/fake_client.c test/fake_pdn.c src/shannon_ims.c src/shannon_msg.c \
       src/shannon_call.c src/shannon_sms.c /plugin/lib/src/binder_ext_{ims,call,sms}.c -o /tmp/test_ims $(pkg-config --libs gobject-2.0 glib-2.0)
+  echo "tests (about 2.5 minutes) ..."
   /tmp/test_ims | grep -E "^(ok|not ok)"
 '
 ls -l "$HERE/out"

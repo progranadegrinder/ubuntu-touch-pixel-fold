@@ -17,6 +17,8 @@ typedef struct shannon_ims_config {
  * SHANNON_RESET when all calls and requests are gone.
  */
 #define SHANNON_RESET (-1)
+/* ofono asked for the registration to be switched on or off */
+#define SHANNON_SWITCHED (-2)
 
 BinderExtIms* shannon_ims_new(const ShannonImsConfig* config);
 
@@ -27,6 +29,12 @@ void shannon_ims_set_listener(BinderExtIms* ims, ShannonIndicationFunc func,
 guint shannon_ims_send(BinderExtIms* ims, int msg, GBytes* payload,
     ShannonResponseFunc response, void* user_data);
 void shannon_ims_cancel_request(BinderExtIms* ims, guint id);
+
+/* FALSE while the phone isn't on LTE or 5G */
+gboolean shannon_ims_can_call(BinderExtIms* ims);
+
+/* A call failed in an unusual way: register again */
+void shannon_ims_suspect(BinderExtIms* ims);
 
 /* Stops the modem's IMS stack. No callbacks after this. */
 void shannon_ims_shutdown(BinderExtIms* ims);

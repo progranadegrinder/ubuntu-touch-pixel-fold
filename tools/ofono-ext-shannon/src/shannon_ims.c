@@ -7,6 +7,11 @@
  *
  * The stop comes first because a stack left registered (ofono restarted)
  * accepts the start but never reports its state again.
+ *
+ * Once registered, the extension keeps the registration by itself: it starts
+ * again after flight mode, a lost or changed IMS context, a registration that
+ * the modem can't recover and a restart of the RIL. The modem alone notices a
+ * dead IMS context only minutes later.
  */
 #include "shannon_ims.h"
 #include "shannon_msg.h"
@@ -15,6 +20,7 @@
 #include <binder_ext_ims_impl.h>
 
 #include <ofono/log.h>
+#include <ofono/watch.h>
 
 #include <unistd.h>
 
@@ -22,6 +28,13 @@
 #define REGISTER_TIMEOUT_MS     30000
 #define CLOSE_DELAY_MS          3000
 #define SHUTDOWN_DELAY_US       300000
+#define CHECK_DELAY_MS          2000    /* after a change of a context */
+#define SUSPECT_DELAY_MS        1000    /* after a failed call */
+#define REGAIN_TIMEOUT_MS       30000   /* for the modem to register again */
+#define RETRY_DELAY_MS          5000
+#define SWITCH_DELAY_MS         500
+#define RETRY_MIN_MS            10000   /* after a failure, then doubled */
+#define RETRY_MAX_MS            600000
 #define OFFERING (SHANNON_OFFER_VOICE | SHANNON_OFFER_SMS | \
     SHANNON_OFFER_CELLULAR)
 
@@ -60,6 +73,18 @@ typedef struct shannon_ims {
     guint timer;
     guint close_timer;
 
+    /* Keeping the registration */
+    struct ofono_watch* watch;
+    gulong watch_ids[2];
+    ShannonPdnWatch* pdn_watch;
+    gboolean wanted;        /* switched on */
+    gboolean allowed;       /* by the switch, even without the flag file */
+    ShannonPdn* check;
+    guint check_timer;
+    guint regain_timer;
+    guint retry_timer;
+    guint retry_ms;
+
     /* The set_registration call in progress */
     guint last_op_id;
     guint op_id;
@@ -85,6 +110,8 @@ enum { SIGNAL_STATE, SIGNAL_COUNT };
 static guint shannon_ims_signals[SIGNAL_COUNT];
 
 static void shannon_ims_next_step(ShannonIms* self);
+static void shannon_ims_schedule_retry(ShannonIms* self, guint ms);
+static void shannon_ims_pdn_ready(const ShannonPdnInfo* info, void* user_data);
 
 /*==========================================================================*
  * The operation
@@ -150,9 +177,23 @@ static void shannon_ims_notify(ShannonIms* self, int msg, const guint8* data,
     if (self->listener) self->listener(msg, data, len, self->listener_data);
 }
 
+static void shannon_ims_clear_timer(guint* timer)
+{
+    if (*timer) {
+        g_source_remove(*timer);
+        *timer = 0;
+    }
+}
+
 static void shannon_ims_cancel_work(ShannonIms* self)
 {
     guint i;
+
+    shannon_ims_clear_timer(&self->check_timer);
+    shannon_ims_clear_timer(&self->regain_timer);
+    shannon_ims_clear_timer(&self->retry_timer);
+    shannon_pdn_cancel(self->check);
+    self->check = NULL;
 
     if (self->timer) {
         g_source_remove(self->timer);
@@ -219,6 +260,8 @@ static void shannon_ims_fail(ShannonIms* self, const char* why)
     ofono_error("shannon: IMS registration failed: %s", why);
     shannon_ims_stop_stack(self);
     shannon_ims_op_done(self, BINDER_EXT_IMS_RESULT_ERROR);
+    shannon_ims_schedule_retry(self, self->retry_ms);
+    self->retry_ms = MIN(self->retry_ms * 2, RETRY_MAX_MS);
     shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
 }
 
@@ -238,6 +281,164 @@ static void shannon_ims_set_timeout(ShannonIms* self, guint ms, GSourceFunc fn)
 }
 
 /*==========================================================================*
+ * Keeping the registration
+ *==========================================================================*/
+
+/* ofono runs as the radio user and can't create the flag file itself */
+static gboolean shannon_ims_permitted(ShannonIms* self)
+{
+    return !self->flag_file || self->allowed || !access(self->flag_file, F_OK);
+}
+
+static gboolean shannon_ims_radio_ok(ShannonIms* self)
+{
+    return self->watch->online &&
+        self->watch->reg_tech >= OFONO_ACCESS_TECHNOLOGY_EUTRAN;
+}
+
+static void shannon_ims_lost(ShannonIms* self, const char* why)
+{
+    ofono_warn("shannon: IMS registration lost: %s", why);
+    shannon_ims_stop_stack(self);
+    shannon_ims_schedule_retry(self, RETRY_DELAY_MS);
+    shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
+}
+
+static void shannon_ims_check_done(const ShannonPdnInfo* info, void* user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    self->check = NULL;
+    if (!info) {
+        shannon_ims_lost(self, "IMS context down");
+    } else if (!shannon_pdn_same_address(info, &self->pdn_info)) {
+        shannon_ims_lost(self, "new IP address");
+    }
+}
+
+static gboolean shannon_ims_check_cb(gpointer user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    self->check_timer = 0;
+    shannon_pdn_cancel(self->check);
+    self->check = shannon_pdn_query(self->modem_path, shannon_ims_check_done,
+        self);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean shannon_ims_suspect_cb(gpointer user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    self->check_timer = 0;
+    shannon_ims_lost(self, "a call failed");
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean shannon_ims_regain_cb(gpointer user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    self->regain_timer = 0;
+    shannon_ims_lost(self, "not regained by the modem");
+    return G_SOURCE_REMOVE;
+}
+
+static void shannon_ims_context_changed(void* user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    if (self->stage == STAGE_RUNNING) {
+        shannon_ims_clear_timer(&self->check_timer);
+        self->check_timer = g_timeout_add(CHECK_DELAY_MS,
+            shannon_ims_check_cb, self);
+    }
+}
+
+/* Flight mode, or a change between 2G, LTE, ... */
+static void shannon_ims_radio_changed(struct ofono_watch* watch,
+    void* user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    if (!self->wanted) return;
+    if (!watch->online) {
+        if (self->stage != STAGE_IDLE) shannon_ims_lost(self, "radio off");
+    } else if (shannon_ims_radio_ok(self)) {
+        if (self->stage == STAGE_IDLE) {
+            self->retry_ms = RETRY_MIN_MS;
+            shannon_ims_schedule_retry(self, RETRY_DELAY_MS);
+        } else {
+            shannon_ims_context_changed(self);
+        }
+    }
+}
+
+static void shannon_ims_start(ShannonIms* self)
+{
+    shannon_ims_stop_stack(self);
+    self->stage = STAGE_PDN;
+    self->pdn = shannon_pdn_activate(self->modem_path, shannon_ims_pdn_ready,
+        self);
+    shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_REGISTERING);
+}
+
+static gboolean shannon_ims_retry_cb(gpointer user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    self->retry_timer = 0;
+    if (!shannon_ims_permitted(self)) {
+        ofono_info("shannon: no %s, staying off", self->flag_file);
+        self->wanted = FALSE;
+    } else if (shannon_ims_radio_ok(self)) {
+        ofono_info("shannon: registering again");
+        shannon_ims_start(self);
+    } else {
+        /* shannon_ims_radio_changed() takes over */
+        ofono_info("shannon: waiting for LTE or 5G (online %d, technology %d)",
+            self->watch->online, self->watch->reg_tech);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void shannon_ims_schedule_retry(ShannonIms* self, guint ms)
+{
+    shannon_ims_clear_timer(&self->retry_timer);
+    if (self->wanted) {
+        self->retry_timer = g_timeout_add(ms, shannon_ims_retry_cb, self);
+    }
+}
+
+/*
+ * The switch in the settings. ofono doesn't tell the extension when it is
+ * switched off while not registered, and its own attempt to register is
+ * refused while the flag file doesn't exist.
+ */
+static void shannon_ims_switched(gboolean on, void* user_data)
+{
+    ShannonIms* self = THIS(user_data);
+
+    ofono_info("shannon: VoLTE switched %s", on ? "on" : "off");
+    if (on) {
+        self->allowed = TRUE;
+        self->wanted = TRUE;
+        if (self->stage == STAGE_IDLE) {
+            self->retry_ms = RETRY_MIN_MS;
+            shannon_ims_notify(self, SHANNON_SWITCHED, NULL, 0);
+            shannon_ims_schedule_retry(self, SWITCH_DELAY_MS);
+        }
+    } else {
+        self->allowed = FALSE;
+        self->wanted = FALSE;
+        shannon_ims_stop_stack(self);
+        shannon_ims_op_done(self, BINDER_EXT_IMS_RESULT_ERROR);
+        shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
+    }
+}
+
+/*==========================================================================*
  * Modem events
  *==========================================================================*/
 
@@ -253,6 +454,9 @@ static void shannon_ims_registration(ShannonIms* self,
     if (self->stage < STAGE_WAIT) return;
 
     if (on) {
+        self->wanted = TRUE;
+        self->retry_ms = RETRY_MIN_MS;
+        shannon_ims_clear_timer(&self->regain_timer);
         if (self->stage == STAGE_WAIT) {
             g_source_remove(self->timer);
             self->timer = 0;
@@ -269,6 +473,9 @@ static void shannon_ims_registration(ShannonIms* self,
     } else if (self->state == BINDER_EXT_IMS_STATE_REGISTERED) {
         shannon_client_send(self->client, SHANNON_REQ_SET_IMS_REG_STATE,
             shannon_msg_reg_state(FALSE), NULL, NULL);
+        shannon_ims_clear_timer(&self->regain_timer);
+        self->regain_timer = g_timeout_add(REGAIN_TIMEOUT_MS,
+            shannon_ims_regain_cb, self);
         shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
     }
 }
@@ -313,6 +520,7 @@ static void shannon_ims_client_lost(void* user_data)
     shannon_ims_notify(self, SHANNON_RESET, NULL, 0);
     shannon_ims_close(self);
     shannon_ims_op_done(self, BINDER_EXT_IMS_RESULT_ERROR);
+    shannon_ims_schedule_retry(self, RETRY_MIN_MS);
     shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
     g_object_unref(self);
 }
@@ -435,7 +643,7 @@ static guint shannon_ims_set_registration(BinderExtIms* ext,
     guint id;
 
     /* ofono registers by itself by default, hence this safety catch */
-    if (on && self->flag_file && access(self->flag_file, F_OK)) {
+    if (on && !shannon_ims_permitted(self)) {
         DBG("no %s, not registering", self->flag_file);
         return 0;
     }
@@ -447,8 +655,10 @@ static guint shannon_ims_set_registration(BinderExtIms* ext,
     self->op_destroy = destroy;
     self->op_data = user_data;
 
+    shannon_ims_notify(self, SHANNON_SWITCHED, NULL, 0);
     if (!on) {
         ofono_info("shannon: IMS off");
+        self->wanted = FALSE;
         shannon_ims_stop_stack(self);
         shannon_ims_op_done(self, BINDER_EXT_IMS_RESULT_OK);
         shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
@@ -456,11 +666,8 @@ static guint shannon_ims_set_registration(BinderExtIms* ext,
         shannon_ims_op_done(self, BINDER_EXT_IMS_RESULT_OK);
     } else {
         ofono_info("shannon: IMS on");
-        shannon_ims_stop_stack(self);
-        self->stage = STAGE_PDN;
-        self->pdn = shannon_pdn_activate(self->modem_path,
-            shannon_ims_pdn_ready, self);
-        shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_REGISTERING);
+        self->wanted = TRUE;
+        shannon_ims_start(self);
     }
     return id;
 }
@@ -476,6 +683,7 @@ static void shannon_ims_cancel(BinderExtIms* ext, guint id)
         shannon_ims_op_clear(self);
         if (starting) {
             shannon_ims_stop_stack(self);
+            shannon_ims_schedule_retry(self, RETRY_DELAY_MS);
             shannon_ims_set_state(self, BINDER_EXT_IMS_STATE_NOT_REGISTERED);
         }
     }
@@ -512,6 +720,13 @@ BinderExtIms* shannon_ims_new(const ShannonImsConfig* config)
     self->flag_file = g_strdup(config->flag_file);
     self->slot = config->slot;
     self->step_ms = config->step_ms;
+    self->watch = ofono_watch_new(self->modem_path);
+    self->watch_ids[0] = ofono_watch_add_online_changed_handler(self->watch,
+        shannon_ims_radio_changed, self);
+    self->watch_ids[1] = ofono_watch_add_reg_tech_changed_handler(self->watch,
+        shannon_ims_radio_changed, self);
+    self->pdn_watch = shannon_pdn_watch_new(self->modem_path,
+        shannon_ims_context_changed, shannon_ims_switched, self);
     return BINDER_EXT_IMS(self);
 }
 
@@ -542,11 +757,29 @@ void shannon_ims_cancel_request(BinderExtIms* ims, guint id)
     shannon_client_cancel(THIS(ims)->client, id);
 }
 
+gboolean shannon_ims_can_call(BinderExtIms* ims)
+{
+    return shannon_ims_radio_ok(THIS(ims));
+}
+
+/* Later, because the caller is in the middle of something */
+void shannon_ims_suspect(BinderExtIms* ims)
+{
+    ShannonIms* self = THIS(ims);
+
+    if (self->stage == STAGE_RUNNING) {
+        shannon_ims_clear_timer(&self->check_timer);
+        self->check_timer = g_timeout_add(SUSPECT_DELAY_MS,
+            shannon_ims_suspect_cb, self);
+    }
+}
+
 void shannon_ims_shutdown(BinderExtIms* ims)
 {
     ShannonIms* self = THIS(ims);
     const gboolean started = self->client && self->stage > STAGE_PDN;
 
+    self->wanted = FALSE;
     shannon_ims_stop_stack(self);
     /*
      * A stack left registered without ofono swallows incoming calls until
@@ -563,6 +796,7 @@ static void shannon_ims_init(ShannonIms* self)
 {
     self->state = BINDER_EXT_IMS_STATE_NOT_REGISTERED;
     self->steps = g_array_new(FALSE, FALSE, sizeof(Step));
+    self->retry_ms = RETRY_MIN_MS;
 }
 
 static void shannon_ims_finalize(GObject* object)
@@ -570,6 +804,9 @@ static void shannon_ims_finalize(GObject* object)
     ShannonIms* self = THIS(object);
 
     shannon_ims_shutdown(BINDER_EXT_IMS(self));
+    shannon_pdn_watch_free(self->pdn_watch);
+    ofono_watch_remove_all_handlers(self->watch, self->watch_ids);
+    ofono_watch_unref(self->watch);
     g_array_free(self->steps, TRUE);
     g_free(self->modem_path);
     g_free(self->flag_file);

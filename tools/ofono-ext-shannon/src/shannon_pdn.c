@@ -20,6 +20,7 @@ struct shannon_pdn {
     guint timer;
     guint polls;
     gboolean active;
+    gboolean query; /* don't activate, don't wait */
 };
 
 typedef void (*DictFunc)(const char* key, DBusMessageIter* value, void* data);
@@ -198,6 +199,8 @@ static void got_properties(DBusPendingCall* call, void* data)
 
     if ((info.has4 || info.has6) && (info.npcscf4 || info.npcscf6)) {
         shannon_pdn_done(self, &info);
+    } else if (self->query) {
+        shannon_pdn_done(self, NULL);
     } else if (++self->polls < MAX_POLLS) {
         self->timer = g_timeout_add(POLL_MS, shannon_pdn_poll, self);
     } else {
@@ -295,6 +298,8 @@ static void got_contexts(DBusPendingCall* call, void* data)
 
     if (!self->context) {
         shannon_pdn_fail(self, "not configured in ofono");
+    } else if (self->query && !self->active) {
+        shannon_pdn_done(self, NULL);
     } else if (self->active) {
         shannon_pdn_get_properties(self);
     } else {
@@ -324,4 +329,132 @@ ShannonPdn* shannon_pdn_activate(const char* modem_path, ShannonPdnFunc func,
     self->user_data = user_data;
     self->timer = g_idle_add(shannon_pdn_start, self);
     return self;
+}
+
+ShannonPdn* shannon_pdn_query(const char* modem_path, ShannonPdnFunc func,
+    void* user_data)
+{
+    ShannonPdn* self = shannon_pdn_activate(modem_path, func, user_data);
+
+    self->query = TRUE;
+    return self;
+}
+
+gboolean shannon_pdn_same_address(const ShannonPdnInfo* a,
+    const ShannonPdnInfo* b)
+{
+    return a->has4 == b->has4 && a->has6 == b->has6 &&
+        (!a->has4 || !memcmp(a->ip4, b->ip4, sizeof(a->ip4))) &&
+        (!a->has6 || !memcmp(a->ip6, b->ip6, sizeof(a->ip6)));
+}
+
+/*==========================================================================*
+ * Watch. ofono's own signals, received back through the bus.
+ *==========================================================================*/
+
+#define WATCH_RULE(interface) "type='signal',sender='" OFONO_SERVICE \
+    "',interface='" interface "',member='PropertyChanged'"
+#define CONTEXT_RULE WATCH_RULE(OFONO_CONNECTION_CONTEXT_INTERFACE)
+#define IMS_INTERFACE OFONO_SERVICE ".IpMultimediaSystem"
+#define IMS_RULE WATCH_RULE(IMS_INTERFACE)
+
+struct shannon_pdn_watch {
+    char* modem;
+    char* prefix;
+    ShannonPdnWatchFunc func;
+    ShannonSwitchFunc sw;
+    void* user_data;
+};
+
+static DBusHandlerResult shannon_pdn_watch_filter(DBusConnection* conn,
+    DBusMessage* msg, void* data)
+{
+    ShannonPdnWatch* self = data;
+    const char* name = NULL;
+
+    if (dbus_message_is_signal(msg, OFONO_CONNECTION_CONTEXT_INTERFACE,
+        "PropertyChanged") && dbus_message_get_path(msg) &&
+        g_str_has_prefix(dbus_message_get_path(msg), self->prefix)) {
+        DBusMessageIter it;
+
+        if (dbus_message_iter_init(msg, &it) &&
+            dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+            dbus_message_iter_get_basic(&it, &name);
+        }
+        if (name && (!strcmp(name, "Active") || !strcmp(name, "Settings") ||
+            !strcmp(name, "IPv6.Settings"))) {
+            self->func(self->user_data);
+        }
+    } else if (dbus_message_is_signal(msg, IMS_INTERFACE,
+        "PropertyChanged") && !g_strcmp0(dbus_message_get_path(msg),
+        self->modem)) {
+        DBusMessageIter it, var;
+
+        if (dbus_message_iter_init(msg, &it) &&
+            dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+            dbus_message_iter_get_basic(&it, &name);
+            if (!strcmp(name, "Registration") &&
+                dbus_message_iter_next(&it) &&
+                dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&it, &var);
+                if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING) {
+                    const char* value;
+
+                    dbus_message_iter_get_basic(&var, &value);
+                    /*
+                     * The switch sets "auto" or "disabled". ofono also
+                     * reports a stored "enabled" at every start; that one
+                     * comes from felix-ims-ctl and starts nothing.
+                     */
+                    if (!strcmp(value, "auto")) {
+                        self->sw(TRUE, self->user_data);
+                    } else if (!strcmp(value, "disabled")) {
+                        self->sw(FALSE, self->user_data);
+                    }
+                }
+            }
+        }
+    }
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+ShannonPdnWatch* shannon_pdn_watch_new(const char* modem_path,
+    ShannonPdnWatchFunc func, ShannonSwitchFunc sw, void* user_data)
+{
+    DBusConnection* conn = ofono_dbus_get_connection();
+    ShannonPdnWatch* self;
+
+    if (!conn) return NULL;
+    self = g_new0(ShannonPdnWatch, 1);
+    self->modem = g_strdup(modem_path);
+    self->prefix = g_strconcat(modem_path, "/context", NULL);
+    self->func = func;
+    self->sw = sw;
+    self->user_data = user_data;
+    if (!dbus_connection_add_filter(conn, shannon_pdn_watch_filter, self,
+        NULL)) {
+        g_free(self->modem);
+        g_free(self->prefix);
+        g_free(self);
+        return NULL;
+    }
+    /* No DBusError: doesn't block */
+    dbus_bus_add_match(conn, CONTEXT_RULE, NULL);
+    dbus_bus_add_match(conn, IMS_RULE, NULL);
+    return self;
+}
+
+void shannon_pdn_watch_free(ShannonPdnWatch* self)
+{
+    DBusConnection* conn = ofono_dbus_get_connection();
+
+    if (!self) return;
+    if (conn) {
+        dbus_bus_remove_match(conn, CONTEXT_RULE, NULL);
+        dbus_bus_remove_match(conn, IMS_RULE, NULL);
+        dbus_connection_remove_filter(conn, shannon_pdn_watch_filter, self);
+    }
+    g_free(self->modem);
+    g_free(self->prefix);
+    g_free(self);
 }

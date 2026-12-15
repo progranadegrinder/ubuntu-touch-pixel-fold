@@ -160,6 +160,7 @@ static void shannon_call_dial_done(ShannonCall* self,
     if (result != BINDER_EXT_CALL_RESULT_OK) {
         self->pause_until = g_get_monotonic_time() +
             IMS_PAUSE_SEC * G_TIME_SPAN_SECOND;
+        shannon_ims_suspect(self->ims);
     }
     for (l = self->ops; l; l = l->next) {
         CallOp* op = l->data;
@@ -332,6 +333,7 @@ static void shannon_call_status(ShannonCall* self, const guint8* data,
                     IMS_PAUSE_SEC);
                 self->pause_until = g_get_monotonic_time() +
                     IMS_PAUSE_SEC * G_TIME_SPAN_SECOND;
+                shannon_ims_suspect(self->ims);
             }
             shannon_call_remove(self, call, call->hung_up ?
                 BINDER_EXT_CALL_DISCONNECT_LOCAL :
@@ -404,7 +406,6 @@ static void shannon_call_codec(ShannonCall* self, const guint8* data,
 static void shannon_call_reset(ShannonCall* self)
 {
     shannon_call_dial_clear(self);
-    self->pause_until = 0;
     while (self->ops) {
         CallOp* op = self->ops->data;
 
@@ -442,6 +443,9 @@ void shannon_call_indication(BinderExtCall* ext, int msg, const guint8* data,
     case SHANNON_RESET:
         shannon_call_reset(self);
         break;
+    case SHANNON_SWITCHED:
+        self->pause_until = 0;
+        break;
     }
     g_object_unref(self);
 }
@@ -465,7 +469,8 @@ static gboolean shannon_call_can_dial(ShannonCall* self, const char* number,
         strspn(digits, "0123456789") == strlen(digits) &&
         clir == BINDER_EXT_CALL_CLIR_DEFAULT &&
         g_get_monotonic_time() >= self->pause_until &&
-        !self->dial_number && !shannon_call_count(self);
+        !self->dial_number && !shannon_call_count(self) &&
+        shannon_ims_can_call(self->ims);
 }
 
 static guint shannon_call_dial(BinderExtCall* ext, const char* number,
@@ -505,6 +510,9 @@ static guint shannon_call_send_dtmf(BinderExtCall* ext, const char* tones,
         const CallInfo* call = self->calls->pdata[i];
 
         if (call->pub.state == BINDER_EXT_CALL_STATE_ACTIVE) {
+            /* Not which one: it may be a PIN */
+            ofono_info("shannon: IMS call %u: sending a key",
+                call->pub.call_id);
             return shannon_call_submit(self, SHANNON_REQ_DTMF,
                 shannon_msg_dtmf(call->pub.call_id - ID_OFFSET, tones[0]),
                 complete, destroy, user_data);

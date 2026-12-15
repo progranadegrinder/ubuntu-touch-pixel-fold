@@ -147,5 +147,5 @@ static void shannon_exit(void)
 }
 
 /* High priority: registered before the binder plugin reads its config */
-OFONO_PLUGIN_DEFINE(shannon, "Samsung Shannon IMS extension", "0.4",
+OFONO_PLUGIN_DEFINE(shannon, "Samsung Shannon IMS extension", "0.7",
     OFONO_PLUGIN_PRIORITY_HIGH, shannon_init, shannon_exit)

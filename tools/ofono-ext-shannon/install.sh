@@ -7,12 +7,14 @@ PLUGINS=/usr/lib/aarch64-linux-gnu/ofono-sailfish/plugins
 CONFD=/etc/ofono/binder.d
 CONF=$CONFD/zz-shannon.conf
 MODEM=/ril_0
+INFO=/etc/deviceinfo/devices/felix.yaml
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 
 mount -o remount,rw /
 if [ "$1" = remove ]; then
     rm -f "$PLUGINS/shannonext.so" "$CONF" /usr/local/bin/felix-ims-ctl /usr/local/bin/felix-call-diag /run/ofono-ims
+    [ ! -f "$INFO" ] || sed -i '/^ *OfonoImplementsIms:/d' "$INFO"
     sync
     echo "Removed. Reboot the phone."
     exit 0
@@ -29,6 +31,11 @@ SECTION=$(cat $(ls $CONFD/*.conf | grep -v zz-shannon) | awk -v m="$MODEM" '
 cp shannonext.so "$PLUGINS/.shannonext.new"
 chmod 644 "$PLUGINS/.shannonext.new"
 mv -f "$PLUGINS/.shannonext.new" "$PLUGINS/shannonext.so"
+# Shows the "4G calling (VoLTE)" switch in the settings
+if [ -f "$INFO" ] && ! grep -q OfonoImplementsIms "$INFO"; then
+    sed -i 's/^\( *\)OfonoPlugin: binder.*/&\n\1OfonoImplementsIms: "true"/' "$INFO"
+    grep -q OfonoImplementsIms "$INFO" || echo "WARNING: $INFO not changed, no switch in the settings"
+fi
 mkdir -p /usr/local/bin
 cp felix-ims-ctl /usr/local/bin/felix-ims-ctl
 chmod 755 /usr/local/bin/felix-ims-ctl
@@ -37,10 +44,10 @@ if [ -f felix-call-diag ]; then
     chmod 755 /usr/local/bin/felix-call-diag
 fi
 cat > "$CONF" <<C
-# VoLTE test extension. It only registers while /run/ofono-ims exists
-# (felix-ims-ctl on), so it is always off after a reboot.
+# VoLTE test extension. On or off: the switch in the settings (Cellular >
+# Carrier & APN > 4G calling), which is remembered over a reboot.
 [$SECTION]
-extPlugin = shannon:flag=/run/ofono-ims
+extPlugin = shannon
 C
 sync
 echo "Installed for [$SECTION]. Reboot the phone, then: sudo felix-ims-ctl status"

@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 void ofono_info(const char*f,...){} void ofono_warn(const char*f,...){} void ofono_error(const char*f,...){}
 void ofono_dbg(const void*d,const char*f,...){}
 #define ON BINDER_EXT_IMS_REGISTRATION_ON
@@ -42,6 +43,14 @@ static void t_cancel(void){ BinderExtIms*i=mk(NULL); guint id; int k; for(k=1;k<
 static void t_flag(void){ BinderExtIms*i=mk("/tmp/ext-flag"); g_unlink("/tmp/ext-flag"); g_assert(!reg(i,ON)); STATE(i,NOT_REGISTERED); g_assert(!destroys); g_file_set_contents("/tmp/ext-flag","",0,NULL); g_assert(reg(i,ON)); run(150); STATE(i,REGISTERED); g_unlink("/tmp/ext-flag"); g_assert(reg(i,OFF)); run(20); STATE(i,NOT_REGISTERED); binder_ext_ims_unref(i);}
 static void t_dump(void){ BinderExtIms*i=mk(NULL); guint k; FILE*f=fopen("/tmp/ext-msgs","w"); reg(i,ON); run(150); for(k=0;k<6;k++){ gsize n,j; const guint8*d=g_bytes_get_data(fake.payloads->pdata[k],&n); fprintf(f,"%d:",g_array_index(fake.sent,int,k)); for(j=0;j<n;j++) fprintf(f,"%02x",d[j]); fputc('\n',f);} fclose(f); binder_ext_ims_unref(i);}
 /* Calls and SMS */
+static void t_switch(void){ /* can't be created, like on the phone */ const char*f="/nonexistent/flag"; BinderExtIms*i; i=mk(f); fake_radio(TRUE,7); g_assert(!reg(i,ON));
+  fake_switch(TRUE); run(700); STATE(i,REGISTERED); sent(7,138,45,137,104,104,105,48);
+  fake_switch(TRUE); run(700); sent(0);
+  fake_switch(FALSE); STATE(i,NOT_REGISTERED); g_assert(!reg(i,ON)); sent(3,48,138,45); reg(i,OFF); run(20); sent(0);
+  /* off while it tries to come back */ fake_switch(TRUE); run(700); fake_radio(FALSE,-1); STATE(i,NOT_REGISTERED); fake_switch(FALSE); g_array_set_size(fake.sent,0); fake_radio(TRUE,7); run(5200); sent(0); STATE(i,NOT_REGISTERED);
+  /* off and on at once: ofono's calls come first, the signals later */ fake_switch(TRUE); run(700); reg(i,OFF); run(20); g_assert(reg(i,ON)); run(10); fake_switch(FALSE); fake_switch(TRUE); run(800); STATE(i,REGISTERED); g_assert_cmpint(completes,==,destroys);
+  /* on without success: keeps trying */ fake_switch(FALSE); fake_pdn_ok=FALSE; fake_switch(TRUE); run(700); STATE(i,NOT_REGISTERED); fake_pdn_ok=TRUE; run(10200); STATE(i,REGISTERED);
+  binder_ext_ims_unref(i); }
 typedef struct { BinderExtIms*i; BinderExtCall*c; BinderExtSms*s; } All;
 static int ncomplete, ndestroy, nresult, nchanged, ndisc, discreason; static guint discid;
 static void ccomplete(BinderExtCall*c,BINDER_EXT_CALL_RESULT r,void*d){ ncomplete++; nresult=r; }
@@ -99,6 +108,19 @@ static void t_dial(void){ All a=start(); const BinderExtCallInfo*i; const char*n
   /* released at once */ ncomplete=0; g_assert(DIAL("910000038")); st(0,6,31); g_assert(ncomplete==1&&nresult==1);
   reg(a.i,OFF); run(20); reg(a.i,ON); run(150); /* timeout */ ncomplete=0; g_assert(DIAL("910000038")); run(10100); g_assert(ncomplete==1&&nresult==1);
   reg(a.i,OFF); run(20); reg(a.i,ON); run(150); DIAL("910000038"); finish(&a); }
+/* Waits are real: 2 s check, 5 s retry, 1 s after a failed call, 30 s regain */
+static void t_keep(void){ All a=start(); guint8 b[14]={1,3};
+  /* flight mode */ fake_radio(FALSE,-1); STATE(a.i,NOT_REGISTERED); sent(3,48,138,45); run(5200); sent(0); STATE(a.i,NOT_REGISTERED);
+  fake_radio(TRUE,-1); fake_radio(TRUE,0); run(5200); sent(0); fake_radio(TRUE,7); run(5200); STATE(a.i,REGISTERED); sent(7,138,45,137,104,104,105,48);
+  /* unrelated change */ fake_context(); run(2100); STATE(a.i,REGISTERED); sent(0);
+  /* new address */ fake_ip=7; fake_context(); fake_context(); run(2100); STATE(a.i,NOT_REGISTERED); sent(3,48,138,45); run(5200); STATE(a.i,REGISTERED); sent(7,138,45,137,104,104,105,48);
+  /* context down, with a call in it; first retry fails */ ring(0,"1"); g_assert(call(&a,0)); fake_pdn_ok=FALSE; fake_context(); run(2100); STATE(a.i,NOT_REGISTERED); g_assert(!call(&a,0)); run(5200); STATE(a.i,NOT_REGISTERED); fake_pdn_ok=TRUE; g_array_set_size(fake.sent,0); fake_radio(TRUE,7); run(5200); STATE(a.i,REGISTERED); g_array_set_size(fake.sent,0);
+  /* 2G: registered, but no calls over IMS */ fake_radio(TRUE,0); STATE(a.i,REGISTERED); g_assert(!DIAL("910000038")); fake_radio(TRUE,7); run(2100); STATE(a.i,REGISTERED); sent(0);
+  /* failed call: register again, but the next call still goes the other way */ g_assert(DIAL("910000038")); st(0,2,31); st(0,6,128); g_assert(!call(&a,0)); run(1100); STATE(a.i,NOT_REGISTERED); run(5200); STATE(a.i,REGISTERED); g_assert(!DIAL("910000038"));
+  /* the modem loses it */ fake_indicate(3012,b,14); STATE(a.i,NOT_REGISTERED); b[0]=2; fake_indicate(3012,b,14); b[0]=1; run(50); fake_indicate(3012,b,14); g_array_set_size(fake.sent,0); run(30100); sent(3,48,138,45); run(5200); STATE(a.i,REGISTERED);
+  /* RIL restart */ fake_die(); run(30200); STATE(a.i,REGISTERED);
+  /* off means off */ fake_radio(FALSE,-1); reg(a.i,OFF); run(20); g_array_set_size(fake.sent,0); fake_radio(TRUE,7); run(5200); sent(0); STATE(a.i,NOT_REGISTERED);
+  reg(a.i,ON); run(150); fake_radio(FALSE,-1); finish(&a); run(5200); fake_ip=1; }
 static int nsms, nrep, smslen, ackok; static guint repref;
 static void insms(BinderExtSms*s,const void*p,guint n,void*d){ const guint8*b=p; nsms++; smslen=n; g_assert_cmpint(b[0],==,7); if(ackok>=0) binder_ext_sms_ack_incoming(s,ackok); }
 static void rep(BinderExtSms*s,const void*p,guint n,guint ref,void*d){ nrep++; repref=ref; binder_ext_sms_ack_report(s,ref,TRUE); }
@@ -110,4 +132,4 @@ static void t_sms(void){ All a=start(); guint8 m[247]={1,0x22,7,0x91,0x53,0x91,0
   ackok=-1; fake_indicate(3016,m,247); sent(0);
   m[10]=6; m[11]=0x42; fake_indicate(3017,m,247); g_assert(nrep==1&&repref==0x42); sent(1,123); binder_ext_sms_ack_incoming(a.s,TRUE); sent(0);
   g_assert(!binder_ext_sms_send(a.s,NULL,m,5,0,0,NULL,NULL,NULL)); finish(&a); }
-int main(int c,char**v){ g_test_init(&c,&v,NULL); g_test_add_func("/ims/ok",t_ok); g_test_add_func("/ims/fail",t_fail); g_test_add_func("/ims/cancel",t_cancel); g_test_add_func("/ims/flag",t_flag); g_test_add_func("/ims/messages",t_dump); g_test_add_func("/call",t_call); g_test_add_func("/sms",t_sms); g_test_add_func("/dial",t_dial); return g_test_run(); }
+int main(int c,char**v){ g_test_init(&c,&v,NULL); g_test_add_func("/ims/ok",t_ok); g_test_add_func("/ims/fail",t_fail); g_test_add_func("/ims/cancel",t_cancel); g_test_add_func("/ims/flag",t_flag); g_test_add_func("/ims/switch",t_switch); g_test_add_func("/ims/messages",t_dump); g_test_add_func("/call",t_call); g_test_add_func("/sms",t_sms); g_test_add_func("/dial",t_dial); g_test_add_func("/keep",t_keep); return g_test_run(); }

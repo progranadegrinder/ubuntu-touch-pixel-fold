@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """felix-ims-ctl on|off|status|log - VoLTE registration through ofono (test)
 
-The switch is the file /run/ofono-ims: without it the extension refuses to
-register, and it disappears on every reboot.
+on and off do the same as the switch in the settings (Cellular > Carrier & APN
+> 4G calling). ofono remembers the last state over a reboot.
 """
 import os
 import subprocess
@@ -11,15 +11,15 @@ import time
 
 import dbus
 
-FLAG = "/run/ofono-ims"
 PATH = "/ril_0"
 
 
-def log(lines):
+def log(lines, rtp=False):
     out = subprocess.run(["journalctl", "-b", "-o", "short", "--no-pager", "-u", "ofono"],
                          capture_output=True, text=True).stdout.splitlines()
     sel = [x for x in out if "ofonod-wrapper" not in x
-           and any(w in x for w in ("shannon", "extension plugin", "ims sms", "ended with"))]
+           and any(w in x for w in ("shannon", "extension plugin", "ims sms", "ended with"))
+           and (rtp or "RTP sent" not in x)]
     print("\n".join(sel[-lines:]) or "(no messages from the extension in the journal)")
 
 
@@ -30,21 +30,21 @@ def main():
     if os.geteuid():
         sys.exit("run with sudo")
     if cmd == "log":
-        return log(60)
+        return log(5000, rtp=True)
     ims = dbus.Interface(dbus.SystemBus().get_object("org.ofono", PATH), "org.ofono.IpMultimediaSystem")
 
     def status():
         return {str(k): (bool(v) if isinstance(v, dbus.Boolean) else str(v)) for k, v in ims.GetProperties().items()}
 
     ok = True
-    if cmd == "on":
-        # "enabled": ofono leaves the registration to us ("auto" is its default)
+    if cmd in ("on", "off"):
+        # what the switch in the settings does
         try:
-            ims.SetProperty("Registration", dbus.String("enabled", variant_level=1))
+            ims.SetProperty("Registration", dbus.String("auto" if cmd == "on" else "disabled", variant_level=1))
         except dbus.DBusException as e:
             print("note: Registration property:", e.get_dbus_name())
-        open(FLAG, "w").close()
-        print("registering, this takes about 10 s ...")
+        if cmd == "on":
+            print("registering, this takes about 10 s ...")
     if cmd in ("on", "off"):
         start = time.time()
         try:
@@ -52,10 +52,9 @@ def main():
         except dbus.DBusException as e:
             ok = False
             print("ofono:", e.get_dbus_name(), e.get_dbus_message())
-        if cmd == "off" or not ok:
-            if os.path.exists(FLAG):
-                os.unlink(FLAG)
         time.sleep(0.5)
+        if cmd == "on" and not ok:
+            print("the extension keeps trying while the switch is on")
         print(f"{cmd}: {'ok' if ok else 'FAILED'} after {time.time() - start:.1f} s")
     s = status()
     print(s)
@@ -66,4 +65,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except dbus.DBusException as e:
+        if e.get_dbus_name() != "org.freedesktop.DBus.Error.UnknownMethod":
+            raise
+        # ofono removes its IMS interface while the modem is offline
+        log(15)
+        sys.exit("\nofono has no IMS right now: flight mode, no SIM, or still starting")
