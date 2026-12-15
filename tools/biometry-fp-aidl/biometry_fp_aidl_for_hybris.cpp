@@ -58,6 +58,8 @@ static UHardwareBiometryCallback hybris_fp_instance_cb = nullptr;
 #define CTX (hybris_fp_instance_cb->p.context)
 
 struct UHardwareBiometry_ {
+    /* All members are protected by m, which is never held during a binder call
+     * or a callback into biometryd. */
     std::shared_ptr<fp::IFingerprint> hal;
     std::shared_ptr<fp::ISession> session;
     std::shared_ptr<common::ICancellationSignal> cancel;
@@ -75,12 +77,27 @@ struct UHardwareBiometry_ {
 
     /* the HAL is looked up in a background thread, so that biometryd can
      * register on D-Bus at once (lomiri only checks Biometryd.available when
-     * it starts, and the felix HAL comes up ~30 s after boot) */
+     * it starts, and the felix HAL comes up ~30 s after boot). The thread looks
+     * for it again when it dies. */
     bool halReady = false;
 
+    /* authenticate() without a HAL waits for it instead of failing: lomiri
+     * counts every failure as a wrong finger, redraws the passcode prompt and
+     * gives up after five */
+    bool authPending = false;   /* to be sent when the HAL is ready */
+    bool authActive = false;    /* sent, biometryd waits for the answer */
+    int64_t authOperation = 0;
+    int32_t authUser = 0;
+
     bool init();
+    void watchHal();
+    void halDied(AIBinder *which);
+    bool halAlive();
     bool waitReady(int ms);
     bool openSession(int32_t userId);
+    std::shared_ptr<fp::ISession> getSession();
+    UHardwareBiometryRequestStatus startAuth();
+    void requestDone();
 };
 
 static UHardwareBiometry hybris_fp_instance = nullptr;
@@ -150,6 +167,7 @@ class SessionCallback : public fp::BnSessionCallback {
     ndk::ScopedAStatus onError(fp::Error error, int32_t vendorCode) override
     {
         ALOGI("onError %d vendor %d", (int) error, vendorCode);
+        owner_->requestDone();
         if (CB(error_cb))
             hybris_fp_instance_cb->p.error_cb(kDeviceId, errorToU(error), vendorCode, CTX);
         return ndk::ScopedAStatus::ok();
@@ -158,6 +176,8 @@ class SessionCallback : public fp::BnSessionCallback {
     ndk::ScopedAStatus onEnrollmentProgress(int32_t enrollmentId, int32_t remaining) override
     {
         ALOGI("onEnrollmentProgress id %d remaining %d", enrollmentId, remaining);
+        if (remaining == 0)
+            owner_->requestDone();
         if (CB(enrollresult_cb))
             hybris_fp_instance_cb->p.enrollresult_cb(kDeviceId, enrollmentId, owner_->user, remaining, CTX);
         return ndk::ScopedAStatus::ok();
@@ -166,6 +186,7 @@ class SessionCallback : public fp::BnSessionCallback {
     ndk::ScopedAStatus onAuthenticationSucceeded(int32_t enrollmentId, const km::HardwareAuthToken &) override
     {
         ALOGI("onAuthenticationSucceeded id %d", enrollmentId);
+        owner_->requestDone();
         if (CB(authenticated_cb))
             hybris_fp_instance_cb->p.authenticated_cb(kDeviceId, enrollmentId, owner_->user, CTX);
         return ndk::ScopedAStatus::ok();
@@ -174,6 +195,7 @@ class SessionCallback : public fp::BnSessionCallback {
     ndk::ScopedAStatus onAuthenticationFailed() override
     {
         /* HIDL reported a rejected finger as onAuthenticated with fingerId 0 */
+        owner_->requestDone();
         if (CB(authenticated_cb))
             hybris_fp_instance_cb->p.authenticated_cb(kDeviceId, 0, owner_->user, CTX);
         return ndk::ScopedAStatus::ok();
@@ -188,8 +210,9 @@ class SessionCallback : public fp::BnSessionCallback {
     {
         if (owner_->removeAllPending) {
             owner_->removeAllPending = false;
-            if (!ids.empty() && owner_->session)
-                owner_->session->removeEnrollments(ids);
+            auto session = owner_->getSession();
+            if (!ids.empty() && session)
+                session->removeEnrollments(ids);
             else if (CB(removed_cb))
                 hybris_fp_instance_cb->p.removed_cb(kDeviceId, 0, owner_->user, 0, CTX);
             return ndk::ScopedAStatus::ok();
@@ -228,6 +251,7 @@ class SessionCallback : public fp::BnSessionCallback {
   private:
     ndk::ScopedAStatus lockout()
     {
+        owner_->requestDone();
         if (CB(error_cb))
             hybris_fp_instance_cb->p.error_cb(kDeviceId, ERROR_LOCKOUT, 0, CTX);
         return ndk::ScopedAStatus::ok();
@@ -238,22 +262,104 @@ class SessionCallback : public fp::BnSessionCallback {
 
 /* ---- HAL / session ----------------------------------------------------- */
 
+static void onHalDied(void *cookie)
+{
+    if (hybris_fp_instance)
+        hybris_fp_instance->halDied(static_cast<AIBinder *>(cookie));
+}
+
 bool UHardwareBiometry_::init()
 {
+    static AIBinder_DeathRecipient *recipient = AIBinder_DeathRecipient_new(onHalDied);
     ndk::SpAIBinder b(AServiceManager_checkService(kFingerprintService));
-    hal = fp::IFingerprint::fromBinder(b);
-    if (!hal)
+    auto found = fp::IFingerprint::fromBinder(b);
+    if (!found)
         return false;
 
     std::vector<fp::SensorProps> props;
-    auto st = hal->getSensorProps(&props);
+    auto st = found->getSensorProps(&props);
     if (!st.isOk() || props.empty()) {
         ALOGE("getSensorProps failed");
         return false;
     }
-    sensorId = props[0].commonProps.sensorId;
-    ALOGI("fingerprint sensor %d", sensorId);
+    {
+        std::lock_guard<std::mutex> l(m);
+        hal = found;
+        sensorId = props[0].commonProps.sensorId;
+    }
+    /* the cookie tells a late notification about an old HAL apart */
+    if (AIBinder_linkToDeath(b.get(), recipient, b.get()) != STATUS_OK) {
+        ALOGE("the fingerprint HAL died at once");
+        return false;
+    }
+    ALOGI("fingerprint sensor %d", props[0].commonProps.sensorId);
     return true;
+}
+
+/* Background thread */
+void UHardwareBiometry_::watchHal()
+{
+    for (;;) {
+        for (int i = 0; !init(); i++) {
+            if (i == 0 || i % 60 == 0)
+                ALOGI("waiting for %s", kFingerprintService);
+            ::usleep(i < 300 ? 200 * 1000 : 1000 * 1000);
+        }
+
+        bool start;
+        {
+            std::lock_guard<std::mutex> l(m);
+            halReady = true;
+            start = authActive = authPending;
+            authPending = false;
+            cv.notify_all();
+        }
+        if (start) {
+            ALOGI("sending the waiting authentication request");
+            if (startAuth() != SYS_OK && CB(error_cb))
+                hybris_fp_instance_cb->p.error_cb(kDeviceId, ERROR_HW_UNAVAILABLE, 0, CTX);
+        }
+
+        std::unique_lock<std::mutex> l(m);
+        cv.wait(l, [this] { return !halReady; });
+    }
+}
+
+void UHardwareBiometry_::halDied(AIBinder *which)
+{
+    bool tell;
+    {
+        std::lock_guard<std::mutex> l(m);
+        if (!halReady || !hal || hal->asBinder().get() != which)
+            return;
+        ALOGW("the fingerprint HAL died");
+        halReady = false;
+        session.reset();
+        authPending = authActive;
+        tell = cancel && !authActive;   /* an enrolment can't be resumed */
+        authActive = false;
+        cancel.reset();
+        cv.notify_all();
+    }
+    if (tell && CB(error_cb))
+        hybris_fp_instance_cb->p.error_cb(kDeviceId, ERROR_HW_UNAVAILABLE, 0, CTX);
+}
+
+/* A failed call can be the first sign of a dead HAL */
+bool UHardwareBiometry_::halAlive()
+{
+    std::shared_ptr<fp::IFingerprint> h;
+    {
+        std::lock_guard<std::mutex> l(m);
+        if (!halReady)
+            return false;
+        h = hal;
+    }
+    ndk::SpAIBinder b = h->asBinder();
+    if (AIBinder_isAlive(b.get()))
+        return true;
+    halDied(b.get());
+    return false;
 }
 
 bool UHardwareBiometry_::waitReady(int ms)
@@ -263,27 +369,85 @@ bool UHardwareBiometry_::waitReady(int ms)
     return halReady;
 }
 
+std::shared_ptr<fp::ISession> UHardwareBiometry_::getSession()
+{
+    std::lock_guard<std::mutex> l(m);
+    return session;
+}
+
 bool UHardwareBiometry_::openSession(int32_t userId)
 {
     if (!waitReady(2000)) {
         ALOGW("fingerprint HAL not ready yet");
         return false;
     }
-    if (session && user == userId)
-        return true;
-    if (session) {
-        session->close();
-        session.reset();
+
+    std::shared_ptr<fp::IFingerprint> h;
+    std::shared_ptr<fp::ISession> old, created;
+    int32_t sensor;
+    {
+        std::lock_guard<std::mutex> l(m);
+        if (session && user == userId)
+            return true;
+        old.swap(session);
+        h = hal;
+        sensor = sensorId;
     }
+    if (old)
+        old->close();
     auto cb = ndk::SharedRefBase::make<SessionCallback>(this);
-    auto st = hal->createSession(sensorId, userId, cb, &session);
-    if (!st.isOk() || !session) {
-        ALOGE("createSession(%d, %d) failed: %s", sensorId, userId, st.getDescription().c_str());
-        session.reset();
+    auto st = h->createSession(sensor, userId, cb, &created);
+    if (!st.isOk() || !created) {
+        ALOGE("createSession(%d, %d) failed: %s", sensor, userId, st.getDescription().c_str());
         return false;
     }
+    std::lock_guard<std::mutex> l(m);
+    if (!halReady || hal != h)
+        return false;
+    session = created;
     user = userId;
     return true;
+}
+
+/* The caller sets authActive while the HAL is ready. If the HAL dies after
+ * that, halDied() makes the request wait again. */
+UHardwareBiometryRequestStatus UHardwareBiometry_::startAuth()
+{
+    int64_t operation;
+    int32_t gid;
+    {
+        std::lock_guard<std::mutex> l(m);
+        operation = authOperation;
+        gid = authUser;
+        cancel.reset();
+    }
+
+    UHardwareBiometryRequestStatus ret = SYS_UNKNOWN;
+    if (openSession(gid)) {
+        std::shared_ptr<common::ICancellationSignal> signal;
+        auto s = getSession();
+        if (s)
+            ret = statusToU(s->authenticate(operation, &signal));
+        std::lock_guard<std::mutex> l(m);
+        if (ret == SYS_OK && authActive)
+            cancel = signal;
+    }
+    if (ret == SYS_OK)
+        return ret;
+    if (!halAlive()) {
+        std::lock_guard<std::mutex> l(m);
+        if (authPending || authActive)   /* else it is already running again */
+            return SYS_OK;
+    }
+    requestDone();
+    return ret;
+}
+
+void UHardwareBiometry_::requestDone()
+{
+    std::lock_guard<std::mutex> l(m);
+    authActive = false;
+    cancel.reset();
 }
 
 static int64_t generateChallenge(UHardwareBiometry self)
@@ -291,7 +455,8 @@ static int64_t generateChallenge(UHardwareBiometry self)
     std::unique_lock<std::mutex> l(self->m);
     self->haveChallenge = false;
     l.unlock();
-    if (!self->session->generateChallenge().isOk())
+    auto session = self->getSession();
+    if (!session || !session->generateChallenge().isOk())
         return 0;
     l.lock();
     self->cv.wait_for(l, std::chrono::seconds(3), [self] { return self->haveChallenge; });
@@ -346,17 +511,9 @@ UHardwareBiometry u_hardware_biometry_new()
     /* return at once and wait for the HAL in the background: the felix HAL
      * comes up ~30 s after boot, and biometryd only registers on D-Bus once
      * this function returns */
-    std::thread([self] {
-        for (int i = 0; !self->init(); i++) {
-            if (i == 0 || i % 60 == 0)
-                ALOGI("waiting for %s", kFingerprintService);
-            ::usleep(i < 300 ? 200 * 1000 : 1000 * 1000);
-        }
-        std::lock_guard<std::mutex> l(self->m);
-        self->halReady = true;
-        self->cv.notify_all();
-    }).detach();
-    return hybris_fp_instance = self;
+    hybris_fp_instance = self;
+    std::thread([self] { self->watchHal(); }).detach();
+    return self;
 }
 
 uint64_t u_hardware_biometry_setNotify(UHardwareBiometry self, UHardwareBiometryParams *params)
@@ -387,15 +544,22 @@ UHardwareBiometryRequestStatus u_hardware_biometry_enroll(UHardwareBiometry self
     km::HardwareAuthToken hat;
     if (!authToken(uid, challenge, &hat))
         return SYS_EACCES;
-    self->cancel.reset();
-    return statusToU(self->session->enroll(hat, &self->cancel));
+    auto session = self->getSession();
+    if (!session)
+        return SYS_UNKNOWN;
+    std::shared_ptr<common::ICancellationSignal> signal;
+    auto ret = statusToU(session->enroll(hat, &signal));
+    std::lock_guard<std::mutex> l(self->m);
+    self->cancel = signal;
+    return ret;
 }
 
 UHardwareBiometryRequestStatus u_hardware_biometry_postEnroll(UHardwareBiometry self)
 {
-    if (!self->session)
+    auto session = self->getSession();
+    if (!session)
         return SYS_UNKNOWN;
-    return statusToU(self->session->revokeChallenge(self->challenge));
+    return statusToU(session->revokeChallenge(self->challenge));
 }
 
 uint64_t u_hardware_biometry_getAuthenticatorId(UHardwareBiometry self)
@@ -405,7 +569,8 @@ uint64_t u_hardware_biometry_getAuthenticatorId(UHardwareBiometry self)
     std::unique_lock<std::mutex> l(self->m);
     self->haveAuthId = false;
     l.unlock();
-    if (!self->session->getAuthenticatorId().isOk())
+    auto session = self->getSession();
+    if (!session || !session->getAuthenticatorId().isOk())
         return 0;
     l.lock();
     self->cv.wait_for(l, std::chrono::seconds(3), [self] { return self->haveAuthId; });
@@ -414,42 +579,66 @@ uint64_t u_hardware_biometry_getAuthenticatorId(UHardwareBiometry self)
 
 UHardwareBiometryRequestStatus u_hardware_biometry_cancel(UHardwareBiometry self)
 {
-    if (!self->cancel)
-        return SYS_OK;
-    auto st = self->cancel->cancel();
-    self->cancel.reset();
-    return statusToU(st);
+    std::shared_ptr<common::ICancellationSignal> signal;
+    bool waiting;
+    {
+        std::lock_guard<std::mutex> l(self->m);
+        waiting = self->authPending;
+        self->authPending = false;
+        signal.swap(self->cancel);
+    }
+    /* answer like the HAL does for a request that it has */
+    if (waiting && CB(error_cb))
+        hybris_fp_instance_cb->p.error_cb(kDeviceId, ERROR_CANCELED, 0, CTX);
+    return signal ? statusToU(signal->cancel()) : SYS_OK;
 }
 
 UHardwareBiometryRequestStatus u_hardware_biometry_enumerate(UHardwareBiometry self)
 {
     if (!self->openSession(self->user))
         return SYS_UNKNOWN;
-    return statusToU(self->session->enumerateEnrollments());
+    auto session = self->getSession();
+    return session ? statusToU(session->enumerateEnrollments()) : SYS_UNKNOWN;
 }
 
 UHardwareBiometryRequestStatus u_hardware_biometry_remove(UHardwareBiometry self, uint32_t gid, uint32_t fid)
 {
     if (!self->openSession(gid))
         return SYS_UNKNOWN;
+    auto session = self->getSession();
+    if (!session)
+        return SYS_UNKNOWN;
     if (fid == 0) {
         /* fid 0 = all fingers (HIDL semantics): enumerate, then remove the list */
         self->removeAllPending = true;
-        return statusToU(self->session->enumerateEnrollments());
+        return statusToU(session->enumerateEnrollments());
     }
-    return statusToU(self->session->removeEnrollments({(int32_t) fid}));
+    return statusToU(session->removeEnrollments({(int32_t) fid}));
 }
 
 UHardwareBiometryRequestStatus u_hardware_biometry_setActiveGroup(UHardwareBiometry self, uint32_t gid, char *storePath)
 {
     (void) storePath;    /* the AIDL HAL keeps its own template storage per user */
+    {
+        std::lock_guard<std::mutex> l(self->m);
+        if (!self->halReady)   /* every request opens the session that it needs */
+            return SYS_OK;
+    }
     return self->openSession(gid) ? SYS_OK : SYS_UNKNOWN;
 }
 
 UHardwareBiometryRequestStatus u_hardware_biometry_authenticate(UHardwareBiometry self, uint64_t operationId, uint32_t gid)
 {
-    if (!self->openSession(gid))
-        return SYS_UNKNOWN;
-    self->cancel.reset();
-    return statusToU(self->session->authenticate((int64_t) operationId, &self->cancel));
+    {
+        std::lock_guard<std::mutex> l(self->m);
+        self->authOperation = (int64_t) operationId;
+        self->authUser = gid;
+        self->authPending = !self->halReady;
+        self->authActive = self->halReady;
+        if (self->authPending) {
+            ALOGI("fingerprint HAL not ready, the request waits for it");
+            return SYS_OK;
+        }
+    }
+    return self->startAuth();
 }

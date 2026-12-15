@@ -31,8 +31,12 @@ authenticated with finger id 0, lockout → `ERROR_LOCKOUT`).
 on D-Bus after it returns, and Lomiri checks `Biometryd.available` once, when
 the greeter starts. The felix HAL comes up about 30 s after boot, so a blocking
 `new` made Lomiri see biometryd as unavailable and the lockscreen never asked
-for a finger. Requests made before the HAL is ready wait up to 2 s and then
-fail; the greeter retries.
+for a finger.
+
+`authenticate` before the HAL is ready waits for it and does not fail: Lomiri
+counts every failure as a wrong finger, redraws the passcode prompt and gives
+up after five. If the HAL dies, the bridge looks for it again and sends the
+waiting request to the new one. Other requests wait up to 2 s and then fail.
 
 On felix the HAL only works after `felix-shared-secret` (TEE auth-token key)
 and `felix-fingerprint-hal` (google-felix overlay) have run at boot.
