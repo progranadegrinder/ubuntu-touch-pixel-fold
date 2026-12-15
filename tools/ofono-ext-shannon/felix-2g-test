@@ -1,0 +1,52 @@
+#!/bin/bash
+# Records what happens to a call when LTE goes away. On the phone:
+#   sudo felix-2g-test start     before the call (stops by itself after 2 h)
+#   sudo felix-2g-test stop      afterwards, before any reboot
+# Result: /home/phablet/teste-2g/ (logcat.txt may hold phone numbers: private)
+DIR=${DIR:-/home/phablet/teste-2g}
+PIDS=/run/felix-2g-test.pid
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+
+running() { [ -f "$PIDS" ] && kill -0 -- "-$(cat "$PIDS")" 2>/dev/null; }
+
+network() {
+    while :; do
+        echo "$(date +%T) $(gdbus call --system --dest org.ofono --object-path /ril_0 \
+            --method org.ofono.NetworkRegistration.GetProperties 2>&1 |
+            grep -oE "(Technology|Strength|Status)': <[^>]*>" | tr '\n' ' ')"
+        sleep 1
+    done
+}
+
+case "$1" in
+record)     # internal, in its own session
+    network > "$DIR/rede.txt" &
+    # through cat: lxc-attach changes the owner of a file that it writes to
+    lxc-attach -n android -- logcat -v time -T 1 2>&1 < /dev/null | cat > "$DIR/logcat.txt" &
+    sleep 7200
+    kill -- -$$
+    ;;
+start)
+    running && { echo "already recording"; exit 1; }
+    mkdir -p "$DIR"
+    setsid "$0" record > /dev/null 2>&1 < /dev/null &
+    echo $! > "$PIDS"
+    sleep 3
+    if running && [ -s "$DIR/rede.txt" ]; then
+        echo "recording, now: $(tail -1 "$DIR/rede.txt")"
+    else
+        echo "NOT recording"; exit 1
+    fi
+    ;;
+stop)
+    running && kill -- "-$(cat "$PIDS")"
+    rm -f "$PIDS"
+    felix-ims-ctl log > "$DIR/ims-log.txt" 2>&1
+    chown -R phablet: "$DIR" 2>/dev/null
+    chmod -R u+rwX,go+rX "$DIR"
+    ls -l "$DIR"
+    echo "technologies seen:"
+    grep -oE "Technology': <[^>]*>" "$DIR/rede.txt" | sort | uniq -c
+    ;;
+*)  echo "usage: sudo felix-2g-test start|stop"; exit 1 ;;
+esac

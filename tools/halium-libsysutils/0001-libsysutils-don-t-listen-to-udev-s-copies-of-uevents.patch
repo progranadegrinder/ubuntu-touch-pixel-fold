@@ -1,0 +1,49 @@
+libsysutils: do not listen to the copies of uevents that udev sends
+
+For the Halium container of Ubuntu Touch. Applies to system/core (Android 16, bp4a).
+Not built or tested yet: see README.md.
+---
+--- a/libsysutils/src/NetlinkListener.cpp
++++ b/libsysutils/src/NetlinkListener.cpp
+@@ -28,6 +28,27 @@
+ #include <log/log.h>
+ #include <sysutils/NetlinkEvent.h>
+ 
++/*
++ * On Halium a udev daemon runs on the host and sends a copy of every kernel
++ * uevent to multicast group 2 of the same netlink protocol. vold and netd bind
++ * their sockets to all groups, so each copy wakes them up, only to be refused
++ * by uevent_kernel_recv() with EIO ("recvmsg failed (I/O error)"). The kernel's
++ * own events use group 1.
++ */
++static void leaveUdevGroup(int socket) {
++    int domain = 0, protocol = 0, group = 2;
++    socklen_t len = sizeof(int);
++
++    if (getsockopt(socket, SOL_SOCKET, SO_DOMAIN, &domain, &len) < 0 || domain != AF_NETLINK)
++        return;
++    len = sizeof(int);
++    if (getsockopt(socket, SOL_SOCKET, SO_PROTOCOL, &protocol, &len) < 0 ||
++        protocol != NETLINK_KOBJECT_UEVENT)
++        return;
++    if (setsockopt(socket, SOL_NETLINK, NETLINK_DROP_MEMBERSHIP, &group, sizeof(group)) < 0)
++        SLOGW("can't leave the udev group (%s)", strerror(errno));
++}
++
+ #if 1
+ /* temporary version until we can get Motorola to update their
+  * ril.so.  Their prebuilt ril.so is using this private class
+@@ -36,11 +57,13 @@
+ NetlinkListener::NetlinkListener(int socket) :
+                             SocketListener(socket, false) {
+     mFormat = NETLINK_FORMAT_ASCII;
++    leaveUdevGroup(socket);
+ }
+ #endif
+ 
+ NetlinkListener::NetlinkListener(int socket, int format) :
+                             SocketListener(socket, false), mFormat(format) {
++    leaveUdevGroup(socket);
+ }
+ 
+ bool NetlinkListener::onDataAvailable(SocketClient *cli)

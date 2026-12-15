@@ -14,6 +14,14 @@ repo.ubports.com 24.04-2.x.
   (`MATCH_ALL_RULE_NOT_ALLOWED`). Environment switches for ofono:
   `OFONO_BINDER_LEGACY_PROFILE=1` (old behaviour), `OFONO_BINDER_MATCH_ALL=1`
   (`matchAllRuleAllowed` for IMS).
+- `0002-felix-no-indications-with-the-display-off.patch` — with the display off,
+  send an empty indication filter. Upstream 1.1.33 always asks for all
+  indications, so the modem sent its signal strength once per LTE paging cycle
+  (1.28 s) and woke the phone about 47 times a minute. Measured on the phone with
+  the patch: below 1 a minute, with VoLTE registered.
+
+The patches are applied when the source is cloned; apply a new one by hand to an
+existing `src-*` folder.
 
 ```
 ./build.sh            # or ./build.sh <upstream tag>

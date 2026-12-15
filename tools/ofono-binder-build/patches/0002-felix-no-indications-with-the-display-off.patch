@@ -1,0 +1,28 @@
+--- a/src/binder_devmon_if.c
++++ b/src/binder_devmon_if.c
+@@ -167,6 +167,14 @@
+     if (self->ind_filter_supported) {
+         GBinderWriter args;
+         const DevMonApi* api = self->api;
++        /*
++         * A bit set means "always send these indications". With the display
++         * off none is wanted: signal strength alone wakes the phone up once
++         * per paging cycle (1.28 s). Calls, SMS and changes of the
++         * registration state don't depend on the filter.
++         */
++        const RADIO_IND_FILTER filter = self->display_on ?
++            api->ind_filter_all : RADIO_IND_FILTER_NONE;
+         RadioRequest* req = radio_request_new(self->network_client,
+             api->set_indication_filter_req, &args,
+             binder_devmon_if_io_indication_filter_sent, NULL, self);
+@@ -187,8 +195,8 @@
+          * IRadioNetwork.aidl:
+          * void setIndicationFilter(in int serial, in int indicationFilter);
+          */
+-        DBG_(self, "Setting indication filter: 0x%02x", api->ind_filter_all);
+-        gbinder_writer_append_int32(&args, api->ind_filter_all);
++        DBG_(self, "Setting indication filter: 0x%02x", filter);
++        gbinder_writer_append_int32(&args, filter);
+         radio_request_drop(self->req);
+         self->req = radio_request_try_submit(req);
+     }
