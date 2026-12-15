@@ -155,7 +155,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 
 ### Phase 5 — Daily driver & release
 - [x] Cellular: calls, SMS, mobile data (LTE)
-- [ ] VoLTE (in progress: IMS data connection up, modem IMS stack reachable; IMS registration not yet)
+- [ ] VoLTE (in progress: test calls work both ways with voice, from a script; oFono integration not yet, see [docs/15](docs/15-volte-shannon-ims.md))
 - [x] eSIM: download and enable profiles with the USim app (the eSIM is mapped to slot 2 at boot, [felix-simslots](tools/simslots/))
 - [x] Cameras (rear and front, on both panels)
 - [x] Deep sleep in standby (battery about 1.7 %/h idle, no SIM)
@@ -181,7 +181,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 | Bluetooth | ✅ (pairing; clean A2DP audio to a speaker/headset, also from Waydroid; calls over Bluetooth not tested) |
 | Audio | ✅ (speaker, microphone, volume keys, in-call earpiece, headset jack) |
 | Calls / SMS | ✅ (calls in and out, earpiece and microphone; SMS received) |
-| VoLTE | 🟡 (research in progress: Ubuntu Touch talks to the modem's Shannon IMS stack and brings up the IMS data connection; the modem does not register to IMS yet, so calls use the 2G/3G fallback — tools in [tools/felix-ims-probe](tools/felix-ims-probe) and [tools/ofono-binder-build](tools/ofono-binder-build)) |
+| VoLTE | 🟡 (in progress: the modem registers to IMS and test calls work in both directions with voice, driven by a script; oFono does not handle IMS calls yet, so normal calls still fall back to 2G — [docs/15](docs/15-volte-shannon-ims.md)) |
 | Mobile data | ✅ (LTE) |
 | eSIM | ✅ (profiles download, install and enable with the USim app; the eSIM registers as SIM 2 next to the SIM tray and receives SMS) |
 | Cameras | ✅ (rear and front on both panels: preview, photos upright in every position) |
@@ -491,6 +491,10 @@ The switch now takes about 1.3 s from the hinge to the image, with a short black
 instead of the turn. The system compositor froze twice during these tests (cause
 not found yet), both times with qtmir's hinge settle time lowered to 100 ms, so it
 stays at 300 ms for now.
+
+### 2026-12-15 — First VoLTE calls 🟡
+
+The modem now registers to the carrier's IMS network from Ubuntu Touch, and test calls work in both directions with voice, using a script that talks to the modem's own IMS stack. It is not ready for daily use: oFono does not handle IMS calls yet. How it works: [docs/15](docs/15-volte-shannon-ims.md), tools in [tools/felix-ims-probe](tools/felix-ims-probe).
 
 ### Lomiri restarting on a panel switch (in progress)
 

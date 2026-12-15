@@ -13,7 +13,8 @@ a new IMS PDN on LTE (cellular transport):
 
 Usage: felix-ims-pdn-payload.py <ims-ipv4> <pcscf4[,pcscf4...]> [offering]
   offering = Shannon feature-tag bits (conn/rule/FeatureTagBase): 1 voice,
-             2 SMS, 4 RCS, 8 video, 16 RTT, 512 MWI; default 3 (voice + SMS)
+             2 SMS, 4 RCS, 8 video, 16 RTT, 32 cellular, 64 Wi-Fi, 512 MWI;
+             default 35 (voice + SMS + cellular, as the app sends on LTE)
 Prints the payload as hex, for: felix-ims-probe 105:<hex>
 """
 import ipaddress
@@ -26,7 +27,7 @@ def main():
         sys.exit(__doc__)
     ip4 = ipaddress.IPv4Address(sys.argv[1]).packed
     pcscf4 = [ipaddress.IPv4Address(a).packed for a in sys.argv[2].split(",") if a][:8]
-    offering = int(sys.argv[3], 0) if len(sys.argv) > 3 else 3
+    offering = int(sys.argv[3], 0) if len(sys.argv) > 3 else 35
 
     b = bytearray()
     b += bytes([2, 1])                      # pdnType APN_IMS, ipType IPv4

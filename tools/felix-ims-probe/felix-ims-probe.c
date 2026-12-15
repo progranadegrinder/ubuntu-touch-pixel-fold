@@ -13,14 +13,16 @@
  * only reads state; the response tells whether the network offers voice over
  * PS (VoPS), the RAT, the registration state, the cell and the PLMN.
  *
- * Usage: felix-ims-probe [-s slot] [-t seconds] [msgId[:hexpayload] ...]
+ * Usage: felix-ims-probe [-s slot] [-t seconds] [-i] [msgId[:hexpayload] ...]
  *   felix-ims-probe                       msg 37, slot 0, listen 5 s
  *   felix-ims-probe 31                    msg 31 (IMS_GET_CONFIGURATION)
  *   felix-ims-probe -t 0 137:0101 105:..  several messages in order (1 s
  *                                         apart), then listen until Ctrl+C
+ * -i   = while listening, also read messages (same format, one per line)
+ *        from stdin, e.g. to answer or hang up a call.
  * -t 0 = listen until Ctrl+C. Always unregisters on exit.
  *
- * Protocol notes: ~/dev/felix-ims/NOTES.md (from the decompiled ShannonIms).
+ * Protocol notes: docs/15-volte-shannon-ims.md.
  */
 #include <gbinder.h>
 #include <glib.h>
@@ -213,10 +215,45 @@ send_raw(GBinderClient *client, gint32 serial, gint32 client_id, int msg,
            serial, msg, slot, (unsigned) plen, status);
 }
 
+typedef struct {
+    GBinderClient *client;
+    gint32 client_id;
+    gint32 serial;
+    int slot;
+} StdinCtx;
+
+/* -i: one "msgId[:hexpayload]" per line */
+static gboolean
+on_stdin(GIOChannel *ch, GIOCondition cond, gpointer user)
+{
+    StdinCtx *ctx = user;
+    gchar *line = NULL;
+    GIOStatus st;
+
+    (void) cond;
+    st = g_io_channel_read_line(ch, &line, NULL, NULL, NULL);
+    if (st == G_IO_STATUS_NORMAL && line) {
+        char *colon = strchr(g_strstrip(line), ':');
+        guint8 *p = NULL;
+        gsize n = 0;
+
+        if (atoi(line) <= 0 || (colon && parse_hex(colon + 1, &p, &n) < 0))
+            printf("bad message on stdin: '%s'\n", line);
+        else
+            send_raw(ctx->client, ctx->serial++, ctx->client_id, atoi(line),
+                     ctx->slot, p, n);
+        g_free(p);
+    }
+    g_free(line);
+    return st == G_IO_STATUS_NORMAL || st == G_IO_STATUS_AGAIN;
+}
+
 int
 main(int argc, char *argv[])
 {
-    int slot = 0, secs = 5, opt, i, nmsg;
+    int slot = 0, secs = 5, interactive = 0, opt, i, nmsg;
+    StdinCtx stdin_ctx;
+    GIOChannel *in = NULL;
     GBinderServiceManager *sm;
     GBinderRemoteObject *remote;
     GBinderClient *client;
@@ -230,13 +267,15 @@ main(int argc, char *argv[])
     char *def[] = { "37", NULL };
     char **msgs;
 
-    while ((opt = getopt(argc, argv, "s:t:")) != -1) {
+    while ((opt = getopt(argc, argv, "s:t:i")) != -1) {
         if (opt == 's')
             slot = atoi(optarg);
         else if (opt == 't')
             secs = atoi(optarg);
+        else if (opt == 'i')
+            interactive = 1;
         else {
-            fprintf(stderr, "usage: %s [-s slot] [-t seconds] [msgId[:hex] ...]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-s slot] [-t seconds] [-i] [msgId[:hex] ...]\n", argv[0]);
             return 2;
         }
     }
@@ -304,6 +343,18 @@ main(int argc, char *argv[])
         until = g_get_monotonic_time() + G_USEC_PER_SEC;
         while (g_get_monotonic_time() < until)
             g_main_context_iteration(ctx, FALSE), g_usleep(10000);
+    }
+
+    if (interactive) {
+        stdin_ctx.client = client;
+        stdin_ctx.client_id = client_id;
+        stdin_ctx.serial = nmsg + 1;
+        stdin_ctx.slot = slot;
+        in = g_io_channel_unix_new(STDIN_FILENO);
+        g_io_channel_set_flags(in, G_IO_FLAG_NONBLOCK, NULL);
+        g_io_channel_set_encoding(in, NULL, NULL);
+        g_io_channel_set_buffered(in, TRUE);
+        g_io_add_watch(in, G_IO_IN | G_IO_HUP, on_stdin, &stdin_ctx);
     }
 
     if (secs > 0)
