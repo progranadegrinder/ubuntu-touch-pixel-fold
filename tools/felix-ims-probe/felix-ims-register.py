@@ -24,7 +24,7 @@ calls may not ring. Reboot the phone after the test.
 Usage: sudo ./felix-ims-register.py [--offering N] [--no-hidden-menu]
                                     [--omadm] [--time S] [--raw] [--dry-run]
                                     [--answer S [--talk S] [--audio speaker|earpiece]]
-                                    [--dial NUMBER] [--log FILE]
+                                    [--dial NUMBER] [--log FILE] [--codec N]
 """
 import argparse
 import base64
@@ -77,7 +77,7 @@ def hidden_menu(more, data):
 
 
 def hidden_menu_part1(manufacturer="Google", model="PixelFold",
-                      build="CP1A.260505.005", name="SH000000", osver="16"):
+                      build="CP1A.260505.005", name="SH000000", osver="16", codec=None):
     ua = f"{manufacturer}_{model}_Android {osver}_{build}"
     data = b"".join(item_int(t, 30) for t in (523, 527, 529, 531, 533))
     data += item_str(772, manufacturer) + item_str(773, model)
@@ -86,6 +86,8 @@ def hidden_menu_part1(manufacturer="Google", model="PixelFold",
     # 1045 = 1: MEO policy GEOLOCATION_PIDF_FOR_VOLTE_EMERGENCY_CALL
     for tag, val in ((1044, 1), (1045, 1), (1080, 0), (1081, 0), (1082, 0), (1084, 0)):
         data += item_int(tag, val)
+    if codec is not None:
+        data += item_int(258, codec)    # AIMS_PREF_AUDIO_CODEC_VAL
     return hidden_menu(1, data)
 
 
@@ -199,7 +201,7 @@ def decode_3012(d):
 def decode_3066(d):
     """Codec of the call (RilIndCodecInfo)."""
     cid, quality, bmin, bmax, bcur, wmin, wmax, wcur = struct.unpack_from("<Biiiiiii", d)
-    return (f"*** 3066 CODEC: callId {cid}, audioQuality {quality}, bitrate {bcur} ({bmin}-{bmax}), "
+    return (f"*** 3066 CODEC: callId {cid}, {QUALITY.get(quality, quality)}, bitrate {bcur} ({bmin}-{bmax}), "
             f"bandwidth {wcur} ({wmin}-{wmax})")
 
 
@@ -209,6 +211,10 @@ def decode_3051(d):
     rtp_dead, rx_silent, tx_silent = d[33:36]
     return (f"*** 3051 VOICE RTP: {ms / 1000:.0f} s, sent {tx} packets, received {rx}, lost {txlost}/{rxlost}, "
             f"jitter {jit}/{jitmax}, rtp inactive {rtp_dead}, rx silence {rx_silent}, tx silence {tx_silent}")
+
+
+QUALITY = {0: "unspecified", 1: "AMR-NB", 2: "AMR-WB (HD)", 3: "GSM-EFR", 4: "GSM-FR", 5: "GSM-HR",
+           10: "EVS-NB", 11: "EVS-WB (HD)", 12: "EVS-SWB (HD)", 13: "EVS-FB (HD)"}
 
 
 class CallAudio:
@@ -437,6 +443,9 @@ def main():
     ap.add_argument("--talk", type=float, default=15, metavar="S", help="hang it up after S seconds (default 15)")
     ap.add_argument("--audio", choices=("speaker", "earpiece"), help="route the call audio during the call")
     ap.add_argument("--dial", dest="number", metavar="NUMBER", help="place a call once registered")
+    ap.add_argument("--codec", type=int, choices=range(1, 9), metavar="N",
+                    help="preferred audio codec: 1 AMR-WB+AMR-NB, 2 AMR-WB, 3 AMR-NB+AMR-WB, 4 AMR-NB, "
+                         "5 EVS+AMR-WB+AMR-NB, 6 EVS+AMR-WB, 7 EVS+AMR-NB+AMR-WB, 8 EVS+AMR-NB")
     ap.add_argument("--log", metavar="FILE", help="also write the output to FILE")
     ap.add_argument("--raw", action="store_true", help="show phone numbers and raw call/registration data")
     a = ap.parse_args()
@@ -460,9 +469,11 @@ def main():
     print("IMS PDN:", pdn, iface)
     print(f"offering {a.offering} ({a.offering:#x}), hidden menu {'no' if a.no_hidden_menu else 'yes'}")
 
-    msgs = ["37", "45:01000000", "137:0101"]
+    # 138 first: an earlier run that was killed can leave the stack registered,
+    # and then the modem sends no new 3012
+    msgs = ["37", "138:0101", "45:01000000", "137:0101"]
     if not a.no_hidden_menu:
-        msgs += ["104:" + hidden_menu_part1().hex(), "104:" + hidden_menu(0, MEDIA_INFO).hex()]
+        msgs += ["104:" + hidden_menu_part1(codec=a.codec).hex(), "104:" + hidden_menu(0, MEDIA_INFO).hex()]
     if a.omadm:
         msgs.append("104:" + hidden_menu(0, item_int(777, 1)).hex())
     msgs.append("105:" + add_pdn(**pdn, offering=a.offering).hex())

@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""felix-call-diag start|stop - record the audio state of every call
+
+Runs in the background (it only wakes up for calls, so the phone can sleep).
+For each call it takes a snapshot 4 s after the answer and one after the end,
+and appends them to /home/phablet/call-diag.txt: PulseAudio card, sinks and
+sources, the ALSA mixer, and the audio lines of the Android and kernel logs.
+Long digit strings (phone numbers) are masked.
+"""
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+
+OUT = "/home/phablet/call-diag.txt"
+UNIT = "felix-call-diag"
+AUDIO = re.compile(r"audio|aoc|voice|pcm|mixer|sco|usecase|route", re.I)
+
+
+def run(cmd, timeout=15):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
+        return r.stdout + (f"\n[stderr] {r.stderr.strip()}" if r.stderr.strip() else "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"[{e}]"
+
+
+def mask(text):
+    return re.sub(r"(?<![\w.:])\+?\d{8,15}(?![\w.:])", "<number>", text)
+
+
+def pactl(*args):
+    uid = pwd.getpwnam("phablet").pw_uid
+    return run(["runuser", "-u", "phablet", "--", "env", "LC_ALL=C", f"XDG_RUNTIME_DIR=/run/user/{uid}", "pactl", *args])
+
+
+def brief(text):
+    """The interesting lines of pactl list."""
+    keep = re.compile(r"^(Card|Sink|Source|Sink Input|Source Output) #|^\s+(Name|State|Mute|Volume|Active P\w+|Driver):"
+                      r"|^\s+(device\.description|media\.name|application\.name|media\.role) ")
+    return "\n".join(x for x in text.splitlines() if keep.search(x))
+
+
+def snapshot(title, since):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    parts = [f"\n######## {stamp} {title}"]
+    for what in ("cards", "sinks", "sources", "sink-inputs", "source-outputs"):
+        parts.append(f"=== pactl list {what}\n{brief(pactl('list', what))}")
+    parts.append("=== amixer\n" + run(["amixer", "-c", "0", "contents"]))
+    start = time.strftime("%m-%d %H:%M:%S.000", time.localtime(since))
+    log = run(["lxc-attach", "-n", "android", "--", "logcat", "-d", "-v", "time", "-t", start])
+    parts.append("=== logcat (audio)\n" + "\n".join([x for x in log.splitlines() if AUDIO.search(x)][-400:]))
+    at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since))
+    kern = run(["journalctl", "-k", "--no-pager", "-o", "short", "--since", at])
+    parts.append("=== kernel (audio)\n" + "\n".join([x for x in kern.splitlines() if AUDIO.search(x)][-200:]))
+    ofono = run(["journalctl", "-u", "ofono", "--no-pager", "-o", "short", "--since", at])
+    parts.append("=== ofono\n" + "\n".join(x for x in ofono.splitlines() if "shannon" in x and "wrapper" not in x))
+    new = not os.path.exists(OUT)
+    with open(OUT, "a") as f:
+        f.write(mask("\n".join(parts)) + "\n")
+    if new:
+        os.chown(OUT, pwd.getpwnam("phablet").pw_uid, -1)
+
+
+def record():
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    calls = {}      # path: start time
+
+    def active(path):
+        if path in calls:
+            snapshot(f"call {path}, 4 s after the answer", calls[path] - 5)
+        return False
+
+    def changed(name, value, path=None):
+        if str(name) == "State" and str(value) == "active":
+            GLib.timeout_add_seconds(4, active, str(path))
+
+    def added(path, props, **_):
+        calls[str(path)] = time.time()
+
+    def removed(path, **_):
+        since = calls.pop(str(path), None)
+        if since:
+            GLib.timeout_add_seconds(2, lambda: snapshot(f"call {path}, ended", since - 5) or False)
+
+    bus.add_signal_receiver(added, "CallAdded", "org.ofono.VoiceCallManager", "org.ofono")
+    bus.add_signal_receiver(removed, "CallRemoved", "org.ofono.VoiceCallManager", "org.ofono")
+    bus.add_signal_receiver(changed, "PropertyChanged", "org.ofono.VoiceCall", "org.ofono", path_keyword="path")
+    snapshot("recording started, no call", time.time() - 5)
+    GLib.MainLoop().run()
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) == 2 else ""
+    if cmd not in ("start", "stop", "record"):
+        sys.exit(__doc__)
+    if os.geteuid():
+        sys.exit("run with sudo")
+    if cmd == "record":
+        record()
+    elif cmd == "start":
+        subprocess.run(["systemctl", "stop", UNIT], capture_output=True)
+        r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={UNIT}", os.path.realpath(__file__), "record"])
+        print(f"recording calls to {OUT}" if r.returncode == 0 else "could not start")
+    else:
+        subprocess.run(["systemctl", "stop", UNIT])
+        print(f"stopped; the file is {OUT}")
+
+
+if __name__ == "__main__":
+    main()
