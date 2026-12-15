@@ -69,9 +69,12 @@ enough; the modem and the audio DSP do the rest. The ringback tone is heard too.
 
 ## Still to do
 
-- An oFono extension, so calls ring and are answered on screen, and IMS
-  registers at boot. While the modem is registered without it, incoming calls do
-  not ring.
+- Native oFono extension: an opt-in `ofono-binder-plugin` `felix-ims` extension
+  integrating this mechanism into oFono and the Lomiri Dialer (including
+  cold-boot registration and airplane-mode/restart recovery) is now available in
+  [docs/16-native-volte-ofono.md](16-native-volte-ofono.md) and
+  [tools/ofono-binder-build](../tools/ofono-binder-build/) (upstream PR:
+  [mer-hybris/ofono-binder-plugin#107](https://github.com/mer-hybris/ofono-binder-plugin/pull/107)).
 - Emergency calls: check how they are handled before enabling IMS by default.
 - Handover to 2G during a call, SMS while registered, loss and recovery of
   coverage, call waiting, battery use.

@@ -155,7 +155,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 
 ### Phase 5 — Daily driver & release
 - [x] Cellular: calls, SMS, mobile data (LTE)
-- [ ] VoLTE (in progress: test calls work both ways with voice, from a script; oFono integration not yet, see [docs/15](docs/15-volte-shannon-ims.md))
+- [ ] VoLTE (in progress: standalone script works both ways with voice, [docs/15](docs/15-volte-shannon-ims.md); opt-in native oFono/Dialer integration verified on T-Mobile US for outgoing calls, cold boot, and airplane-mode recovery, [docs/16](docs/16-native-volte-ofono.md) — emergency calls and full carrier coverage still to verify)
 - [x] eSIM: download and enable profiles with the USim app (the eSIM is mapped to slot 2 at boot, [felix-simslots](tools/simslots/))
 - [x] Cameras (rear and front, on both panels)
 - [x] Deep sleep in standby (battery about 1.7 %/h idle, no SIM)
@@ -181,7 +181,7 @@ Back up your apps and settings so you can return to this exact state: [docs/12-b
 | Bluetooth | ✅ (pairing; clean A2DP audio to a speaker/headset, also from Waydroid; calls over Bluetooth not tested) |
 | Audio | ✅ (speaker, microphone, volume keys, in-call earpiece, headset jack) |
 | Calls / SMS | ✅ (calls in and out, earpiece and microphone; SMS received) |
-| VoLTE | 🟡 (in progress: the modem registers to IMS and test calls work in both directions with voice, driven by a script; oFono does not handle IMS calls yet, so normal calls still fall back to 2G — [docs/15](docs/15-volte-shannon-ims.md)) |
+| VoLTE | 🟡 (in progress: standalone script works both ways with voice, [docs/15](docs/15-volte-shannon-ims.md); opt-in native oFono/Dialer `felix-ims` extension in [tools/ofono-binder-build](tools/ofono-binder-build/) verified on T-Mobile US for cold-boot registration, outgoing calls, and airplane-mode recovery — [docs/16](docs/16-native-volte-ofono.md); emergency calls not yet tested) |
 | Mobile data | ✅ (LTE) |
 | eSIM | ✅ (profiles download, install and enable with the USim app; the eSIM registers as SIM 2 next to the SIM tray and receives SMS) |
 | Cameras | ✅ (rear and front on both panels: preview, photos upright in every position) |
