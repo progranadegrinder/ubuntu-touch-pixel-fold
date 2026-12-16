@@ -19,6 +19,10 @@ repo.ubports.com 24.04-2.x.
   indications, so the modem sent its signal strength once per LTE paging cycle
   (1.28 s) and woke the phone about 47 times a minute. Measured on the phone with
   the patch: below 1 a minute, with VoLTE registered.
+- `0003-felix-match-all-rule-for-the-internet-pdn.patch` — backport of upstream
+  `0aa8511` (1.1.39): set `matchAllRuleAllowed` for the internet PDN too. Without
+  it the modem could reject the internet PDN with 2253 when the phone tried to
+  bring mobile data back after the network dropped it.
 
 The patches are applied when the source is cloned; apply a new one by hand to an
 existing `src-*` folder.

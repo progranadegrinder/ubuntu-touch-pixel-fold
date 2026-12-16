@@ -1,0 +1,20 @@
+--- a/src/binder_data.c
++++ b/src/binder_data.c
+@@ -2329,8 +2329,15 @@
+     const gboolean is_ims = (setup->profile_id == RADIO_DATA_PROFILE_IMS);
+     const gboolean legacy = !is_ims ||
+         !g_strcmp0(g_getenv("OFONO_BINDER_LEGACY_PROFILE"), "1");
+-    const gboolean match_all = is_ims &&
+-        !g_strcmp0(g_getenv("OFONO_BINDER_MATCH_ALL"), "1");
++    /*
++     * Like upstream 0aa8511 (1.1.39): allow the match-all URSP rule for the
++     * default (internet) PDN. Without it the PDN can be rejected with 2253 and
++     * mobile data doesn't come back after the network dropped it.
++     */
++    const gboolean match_all = is_ims ?
++        !g_strcmp0(g_getenv("OFONO_BINDER_MATCH_ALL"), "1") :
++        (binder_radio_apn_types_for_profile(setup->profile_id, config) &
++            RADIO_APN_TYPE_DEFAULT) != 0;
+ 
+     DBG("setupDataCall apn %s profile %d legacy %d match_all %d", setup->apn,
+         setup->profile_id, legacy, match_all);
