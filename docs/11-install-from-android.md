@@ -76,7 +76,17 @@ Details and troubleshooting: [08-first-boot.md](08-first-boot.md#build).
 
 ## Step 5 — Flash Ubuntu Touch
 
-Slot A only; bootloader, radio and `vbmeta` untouched. Full command list:
+First turn off verified boot: step 3 flashed the stock `vbmeta`, with the
+verification on. In the bootloader, with the `vbmeta.img` of the same Android 16
+factory image:
+
+```sh
+fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta.img
+```
+
+(This needs the data erased afterwards, which this step does anyway.)
+
+Then slot A only; bootloader and radio untouched. Full command list:
 [08-first-boot.md](08-first-boot.md#flashing). In short: flash `boot`, `init_boot`,
 `vendor_boot`, `vendor_kernel_boot` and `dtbo`, reboot to fastbootd, resize
 `system_a` and flash `rootfs.img` to it, then go back to the bootloader
