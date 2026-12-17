@@ -1,0 +1,127 @@
+diff --git a/src/quick/scenegraph/qsgcontext.cpp b/src/quick/scenegraph/qsgcontext.cpp
+index c49fb17..73a162b 100644
+--- a/src/quick/scenegraph/qsgcontext.cpp
++++ b/src/quick/scenegraph/qsgcontext.cpp
+@@ -43,8 +43,10 @@
+ #include <QtQuick/private/qsgadaptationlayer_p.h>
+ 
+ #include <QGuiApplication>
++#include <QPointer>
+ #include <QScreen>
+ #include <QQuickWindow>
++#include <atomic>
+ 
+ #include <private/qqmlglobal_p.h>
+ 
+@@ -122,20 +124,23 @@ public:
+         : QAnimationDriver(parent)
+         , m_time(0)
+         , m_vsync(0)
++        , m_targetVsync(0)
+         , m_mode(VSyncMode)
+         , m_lag(0)
+         , m_bad(0)
+         , m_good(0)
+     {
+-        QScreen *screen = QGuiApplication::primaryScreen();
+-        if (screen && !qsg_useConsistentTiming()) {
+-            m_vsync = 1000.0 / screen->refreshRate();
+-            if (m_vsync <= 0)
+-                m_mode = TimerMode;
+-        } else {
++        if (qsg_useConsistentTiming()) {
+             m_mode = TimerMode;
+-            if (qsg_useConsistentTiming())
+-                QUnifiedTimer::instance(true)->setConsistentTiming(true);
++            QUnifiedTimer::instance(true)->setConsistentTiming(true);
++        } else {
++            if (qGuiApp) {
++                connect(qGuiApp, &QGuiApplication::primaryScreenChanged,
++                        this, &QSGAnimationDriver::bindScreen, Qt::DirectConnection);
++                bindScreen(QGuiApplication::primaryScreen());
++            } else {
++                m_mode = TimerMode;
++            }
+         }
+         if (m_mode == VSyncMode)
+             qCDebug(QSG_LOG_INFO, "Animation Driver: using vsync: %.2f ms", m_vsync);
+@@ -143,6 +148,43 @@ public:
+             qCDebug(QSG_LOG_INFO, "Animation Driver: using walltime");
+     }
+ 
++    ~QSGAnimationDriver() override
++    {
++        if (m_screenConn)
++            disconnect(m_screenConn);
++    }
++
++    void bindScreen(QScreen *screen)
++    {
++        if (m_screenConn)
++            disconnect(m_screenConn);
++        m_screen = screen;
++        if (m_screen) {
++            m_screenConn = connect(m_screen, &QScreen::refreshRateChanged,
++                                   this, &QSGAnimationDriver::onRefreshRateChanged,
++                                   Qt::DirectConnection);
++            onRefreshRateChanged(m_screen->refreshRate());
++            const double initial = m_targetVsync.load(std::memory_order_relaxed);
++            if (initial > 0.0) {
++                m_vsync = initial;
++                m_mode = VSyncMode;
++            } else {
++                m_mode = TimerMode;
++            }
++        } else {
++            m_targetVsync.store(0.0, std::memory_order_relaxed);
++            m_mode = TimerMode;
++        }
++    }
++
++    void onRefreshRateChanged(qreal refreshRate)
++    {
++        if (qsg_useConsistentTiming())
++            return;
++        const double next = (refreshRate >= 1.0) ? (1000.0 / refreshRate) : 0.0;
++        m_targetVsync.store(next, std::memory_order_relaxed);
++    }
++
+     void start() override
+     {
+         m_time = 0;
+@@ -160,6 +202,25 @@ public:
+ 
+     void advance() override
+     {
++        if (!qsg_useConsistentTiming()) {
++            const double target = m_targetVsync.load(std::memory_order_relaxed);
++            if (target > 0.0 && !qFuzzyCompare(m_vsync, target)) {
++                if (m_mode == TimerMode)
++                    m_time = elapsed();
++                m_vsync = target;
++                m_mode = VSyncMode;
++                m_bad = 0;
++                m_lag = 0;
++                m_good = 0;
++                m_timer.restart();
++                qCDebug(QSG_LOG_INFO, "Animation Driver: updated vsync: %.2f ms", m_vsync);
++            } else if (target <= 0.0 && m_mode == VSyncMode) {
++                m_vsync = 0;
++                m_mode = TimerMode;
++                m_wallTime.restart();
++            }
++        }
++
+         qint64 delta = m_timer.restart();
+ 
+         if (m_mode == VSyncMode) {
+@@ -220,6 +281,9 @@ public:
+ 
+     double m_time;
+     double m_vsync;
++    std::atomic<double> m_targetVsync;
++    QPointer<QScreen> m_screen;
++    QMetaObject::Connection m_screenConn;
+     Mode m_mode;
+     QElapsedTimer m_timer;
+     QElapsedTimer m_wallTime;

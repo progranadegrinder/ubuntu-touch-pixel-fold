@@ -1,0 +1,5 @@
+733b9c2761c2af01213a6d8a0115b3d62fa890ab396d3f17454f0c12fd600793  0005-mir-android2-activate-startup-refresh-rate.patch
+e61fa0d3f7fc98885db53c8ccde1b68457e414b03b3ec23a4eb8fadd02123178  cold-start-verification.txt
+f4a99c22b5ad7e2c5d20ed84404e0c44fca4753b43636f5f7c1706d0e95e27b3  deploy-mir-v5-startup-root.sh
+e631fceabe851299b5c04047aaf19d05f045584bfaec7c5e5ea0dd4b5e414693  graphics-android2.v5.so.16
+0b66f86f7d15a790d4521c4d16be4e19b4f62ac6b6a0f10a323b18575af5c92a  rollback-mir-v5-startup-root.sh

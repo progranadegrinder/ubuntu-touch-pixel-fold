@@ -1,0 +1,38 @@
+shell: wait for orientation to settle when changing panels
+
+Apply after 0005 to the installed Lomiri tree with -p1. Hide the shell
+while the orientation catches up with the new panel. Reuse the existing
+50 ms reveal timer when no transition finishes.
+
+--- a/usr/share/lomiri/OrientedShell.qml
++++ b/usr/share/lomiri/OrientedShell.qml
+@@ -61,6 +61,7 @@
+     function felixStartPanelSwitch() {
+         if (width <= 0 || height <= 0)
+             return;
++        felixReady = false;
+         felixPanelSwitch = true;
+         felixPanelSwitchTimer.restart();
+         orientation = physicalOrientation;
+--- a/usr/share/lomiri/Rotation/RotationStates.qml
++++ b/usr/share/lomiri/Rotation/RotationStates.qml
+@@ -74,6 +74,7 @@
+         onPanelSwitchChanged: {
+             if (panelSwitch) {
+                 d.tryUpdateState();
++                d.revealTimer.restart();
+             } else if (root.state !== d.requestedOrientationAngle.toString()) {
+                 // felix: the switch ended with the shell still at another
+                 // angle: apply the requested one now, without animation
+@@ -113,6 +114,11 @@
+         property bool transitioning: false
+         onTransitioningChanged: {
+             d.tryUpdateState();
++            if (!d.transitioning && d.panelSwitch
++                    && root.state === d.requestedOrientationAngle.toString()) {
++                d.revealTimer.stop();
++                root.orientedShell.felixReady = true;
++            }
+         }
+
+         readonly property int requestedOrientationAngle: root.orientedShell.acceptedOrientationAngle

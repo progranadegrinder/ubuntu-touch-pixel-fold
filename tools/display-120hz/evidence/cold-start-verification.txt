@@ -1,0 +1,22 @@
+=== SYSTEM MIR ===
+Output 1: LVDS, connected, 1840x2208+0+0, enabled, on, 123mm x 148mm (7.6"), normal, 1.00x, unknown, phone
+    1840x2208    120.00*+ 60.00  
+Output 2: DisplayPort, connected, 1080x2092+0+0, enabled, on, 67mm x 130mm (5.8"), normal, 1.00x, unknown, monitor
+    1080x2092    120.00*+ 60.00  
+Output 3: Virtual, disconnected
+    1920x1080     60.00*+
+=== NESTED MIR ===
+Output 1: LVDS, connected, 1840x2208+0+0, disabled, off, 123mm x 148mm (7.6"), normal, 2.50x, unknown, phone
+    1840x2208    120.00*+ 60.00  
+Output 2: DisplayPort, connected, 1080x2092+0+0, enabled, on, 67mm x 130mm (5.8"), normal, 2.50x, unknown, phone
+    1080x2092    120.00*+ 60.00  
+Output 3: Virtual, disconnected
+    1920x1080     60.00*+
+=== SYSFS ===
+samsung-ana6707-f10: rate=120 power=Off
+ea8182-f10: rate=120 power=HBM
+=== GRAPHICS-ANDROID2 MOUNT & HASH ===
+TARGET                                                                  SOURCE                             FSTYPE OPTIONS
+/usr/lib/aarch64-linux-gnu/mir1/server-platform/graphics-android2.so.16 tmpfs[/graphics-android2.v5.so.16] tmpfs  ro,relatime
+e631fceabe851299b5c04047aaf19d05f045584bfaec7c5e5ea0dd4b5e414693  /usr/lib/aarch64-linux-gnu/mir1/server-platform/graphics-android2.so.16
+=== LOMIRI COLD-START LOGS ===

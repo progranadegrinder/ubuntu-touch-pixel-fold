@@ -1,0 +1,12 @@
+diff --git a/src/ubuntumirclient/qmirclientscreen.h b/src/ubuntumirclient/qmirclientscreen.h
+index a9a4db5..70d0a9e 100644
+--- a/src/ubuntumirclient/qmirclientscreen.h
++++ b/src/ubuntumirclient/qmirclientscreen.h
+@@ -67,6 +67,7 @@ public:
+     QDpi logicalDpi() const override;
+     Qt::ScreenOrientation nativeOrientation() const override { return mNativeOrientation; }
+     Qt::ScreenOrientation orientation() const override { return mNativeOrientation; }
++    qreal refreshRate() const override { return mRefreshRate; }
+ 
+ #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+     qreal pixelDensity() const override { return mScale; }

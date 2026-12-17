@@ -1,0 +1,9 @@
+cc_binary {
+    name: "felix_hwc_probe",
+    srcs: ["main.cpp"],
+    shared_libs: [
+        "android.hardware.graphics.composer3-V4-ndk",
+        "libbinder_ndk",
+    ],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}

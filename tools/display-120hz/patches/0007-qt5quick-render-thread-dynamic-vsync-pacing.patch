@@ -1,0 +1,61 @@
+diff --git a/src/quick/scenegraph/qsgthreadedrenderloop.cpp b/src/quick/scenegraph/qsgthreadedrenderloop.cpp
+index d47b0d7..3d1d09c 100644
+--- a/src/quick/scenegraph/qsgthreadedrenderloop.cpp
++++ b/src/quick/scenegraph/qsgthreadedrenderloop.cpp
+@@ -360,6 +360,8 @@ public:
+     volatile bool active;
+ 
+     float vsyncDelta;
++    QElapsedTimer framePaceTimer;
++    qint64 nextFrameTargetNs = 0;
+ 
+     QMutex mutex;
+     QWaitCondition waitCondition;
+@@ -792,6 +794,7 @@ void QSGRenderThread::syncAndRender(QImage *grabImage)
+             && (gl || (rhi && !rhi->isRecordingFrame())))
+     {
+         qCDebug(QSG_LOG_RENDERLOOP, QSG_RT_PAD, "- no changes, render aborted");
++        vsyncDelta = qsgrl_animation_interval();
+         int waitTime = vsyncDelta - (int) waitTimer.elapsed();
+         if (waitTime > 0)
+             msleep(waitTime);
+@@ -869,8 +872,38 @@ void QSGRenderThread::syncAndRender(QImage *grabImage)
+                 gl->swapBuffers(window);
+         }
+ 
+-        if (!grabRequested)
++        // Dynamic frame pacing when swapBuffers() does not block for the active
++        // screen's vsync period (e.g. nested compositor after live refresh-rate drop).
++        // Set QSG_DYNAMIC_SWAP_PACE=0 to disable independently of QSGAnimationDriver.
++        static const bool dynamicSwapPace = !qEnvironmentVariableIsSet("QSG_DYNAMIC_SWAP_PACE")
++            || qEnvironmentVariableIntValue("QSG_DYNAMIC_SWAP_PACE") != 0;
++        if (!grabRequested) {
++            if (dynamicSwapPace) {
++                QScreen *scr = window ? window->screen() : QGuiApplication::primaryScreen();
++                const qreal hz = scr ? scr->refreshRate() : 0.0;
++                if (hz >= 1.0) {
++                    const qint64 targetNs = qint64(1000000000.0 / hz);
++                    if (!framePaceTimer.isValid()) {
++                        framePaceTimer.start();
++                        nextFrameTargetNs = targetNs;
++                    } else {
++                        const qint64 nowNs = framePaceTimer.nsecsElapsed();
++                        const qint64 remainingNs = nextFrameTargetNs - nowNs;
++                        // 1.5 ms guard avoids double-throttling hardware-vsync-blocked
++                        // swaps (±0.5-1.0 ms jitter) while catching early nested swaps
++                        // (e.g. ~8.3 ms swap on a 16.67 ms / 60 Hz display -> >8 ms early).
++                        if (remainingNs > 1500000 && remainingNs < targetNs) {
++                            usleep(static_cast<unsigned long>(remainingNs / 1000));
++                            nextFrameTargetNs += targetNs;
++                        } else {
++                            // Hardware-vsync-blocked or slow/idle frame: re-anchor without drift.
++                            nextFrameTargetNs = nowNs + targetNs;
++                        }
++                    }
++                }
++            }
+             d->fireFrameSwapped();
++        }
+     } else {
+         Q_TRACE(QSG_render_exit);
+         Q_QUICK_SG_PROFILE_SKIP(QQuickProfiler::SceneGraphRenderLoopFrame,

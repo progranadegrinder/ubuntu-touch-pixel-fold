@@ -1,0 +1,166 @@
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index e08f803..6b86514 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -20,6 +20,8 @@
+ #include <ui/Region.h>
+ #include <sync/sync.h>
+ #include <cutils/properties.h>
++#include <utils/Timers.h>
++#include <algorithm>
+ 
+ #include "HWC2.h"
+ #include "ComposerHal.h"
+@@ -39,13 +41,13 @@ public:
+     void onComposerHalHotplug(hal::HWDisplayId display, hal::Connection connection) override {
+         listener->on_hotplug_received(listener, 0, display,
+                                     connection == hal::Connection::CONNECTED,
+-                                    true);
++                                    display == 0);
+     }
+ #else
+     void onComposerHalHotplugEvent(hal::HWDisplayId display, HWC2::DisplayHotplugEvent event) override {
+         listener->on_hotplug_received(listener, 0, display,
+                                     event == HWC2::DisplayHotplugEvent::CONNECTED,
+-                                    true);
++                                    display == 0);
+     }
+ #endif
+ 
+@@ -186,12 +188,99 @@ HWC2DisplayConfig* hwc2_compat_display_get_active_config(
+         config->dpiX = activeConfig->getDpiX();
+         config->dpiY = activeConfig->getDpiY();
+ 
++        fprintf(stderr,
++                "HWC_ACTIVE display=%llu id=%llu size=%dx%d vsync_period_ns=%lld refresh_hz=%.3f\n",
++                static_cast<unsigned long long>(config->display),
++                static_cast<unsigned long long>(config->id),
++                config->width, config->height,
++                static_cast<long long>(config->vsyncPeriod),
++                config->vsyncPeriod > 0 ?
++                    1000000000.0 / static_cast<double>(config->vsyncPeriod) : 0.0);
++
+         return config;
+     }
+ 
+     return nullptr;
+ }
+ 
++static void copy_config(HWC2DisplayConfig* dst,
++                        const std::shared_ptr<const HWC2::Display::Config>& src)
++{
++    dst->id = src->getId();
++    dst->display = src->getDisplayId();
++    dst->width = src->getWidth();
++    dst->height = src->getHeight();
++    dst->vsyncPeriod = src->getVsyncPeriod();
++    dst->dpiX = src->getDpiX();
++    dst->dpiY = src->getDpiY();
++}
++
++hwc2_error_t hwc2_compat_display_get_configs(hwc2_compat_display_t* display,
++                                               HWC2DisplayConfig* configs,
++                                               uint32_t* num_configs)
++{
++    if (!display || !display->self || !num_configs)
++        return HWC2_ERROR_BAD_PARAMETER;
++
++    const auto available = display->self->getConfigs();
++    const auto capacity = *num_configs;
++    *num_configs = static_cast<uint32_t>(available.size());
++    if (!configs)
++        return HWC2_ERROR_NONE;
++
++    const auto count = std::min<size_t>(capacity, available.size());
++    for (size_t i = 0; i < count; ++i) {
++        copy_config(&configs[i], available[i]);
++        const auto period = configs[i].vsyncPeriod;
++        fprintf(stderr,
++                "HWC_CONFIG display=%llu id=%llu size=%dx%d vsync_period_ns=%lld refresh_hz=%.3f\n",
++                static_cast<unsigned long long>(configs[i].display),
++                static_cast<unsigned long long>(configs[i].id),
++                configs[i].width, configs[i].height,
++                static_cast<long long>(period),
++                period > 0 ? 1000000000.0 / static_cast<double>(period) : 0.0);
++    }
++    return HWC2_ERROR_NONE;
++}
++
++hwc2_error_t hwc2_compat_display_set_active_config(hwc2_compat_display_t* display,
++                                                    hwc2_config_t config)
++{
++    if (!display || !display->self)
++        return HWC2_ERROR_BAD_PARAMETER;
++#if ANDROID_VERSION_MAJOR >= 11
++    hal::VsyncPeriodChangeConstraints constraints{};
++    constraints.desiredTimeNanos = systemTime(SYSTEM_TIME_MONOTONIC);
++    constraints.seamlessRequired = false;
++    hal::VsyncPeriodChangeTimeline timeline{};
++    const auto error = display->self->setActiveConfigWithConstraints(
++        config, constraints, &timeline);
++    fprintf(stderr,
++            "HWC_SET_ACTIVE display=%llu requested_id=%llu error=%d applied_ns=%lld refresh_required=%d refresh_ns=%lld\n",
++            static_cast<unsigned long long>(display->self->getId()),
++            static_cast<unsigned long long>(config), static_cast<int>(error),
++            static_cast<long long>(timeline.newVsyncAppliedTimeNanos),
++            timeline.refreshRequired,
++            static_cast<long long>(timeline.refreshTimeNanos));
++    std::shared_ptr<const HWC2::Display::Config> activeConfig;
++    const auto activeError = display->self->getActiveConfig(&activeConfig);
++    if (activeError == hal::Error::NONE && activeConfig) {
++        fprintf(stderr, "HWC_ACTIVE_AFTER_SET display=%llu id=%llu vsync_period_ns=%lld\n",
++                static_cast<unsigned long long>(activeConfig->getDisplayId()),
++                static_cast<unsigned long long>(activeConfig->getId()),
++                static_cast<long long>(activeConfig->getVsyncPeriod()));
++    } else {
++        fprintf(stderr, "HWC_ACTIVE_AFTER_SET display=%llu error=%d\n",
++                static_cast<unsigned long long>(display->self->getId()),
++                static_cast<int>(activeError));
++    }
++    return static_cast<hwc2_error_t>(error);
++#else
++    (void)config;
++    return HWC2_ERROR_UNSUPPORTED;
++#endif
++}
++
+ hwc2_error_t hwc2_compat_display_accept_changes(hwc2_compat_display_t* display)
+ {
+     hal::Error error = display->self->acceptChanges();
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 28344ae..d0a2a71 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -49,6 +49,14 @@ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, HWC2DisplayConfig*,
+                            hwc2_compat_display_get_active_config,
+                            hwc2_compat_display_t*);
+ 
++HYBRIS_IMPLEMENT_FUNCTION3(hwc2, hwc2_error_t,
++                           hwc2_compat_display_get_configs,
++                           hwc2_compat_display_t*, HWC2DisplayConfig*, uint32_t*);
++
++HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t,
++                           hwc2_compat_display_set_active_config,
++                           hwc2_compat_display_t*, hwc2_config_t);
++
+ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, hwc2_error_t,
+                            hwc2_compat_display_accept_changes,
+                            hwc2_compat_display_t*);
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index 220df34..621f079 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -87,6 +87,13 @@ extern "C" {
+ 
+     HWC2DisplayConfig* hwc2_compat_display_get_active_config(
+                                 hwc2_compat_display_t* display);
++    hwc2_error_t hwc2_compat_display_get_configs(
++                                hwc2_compat_display_t* display,
++                                HWC2DisplayConfig* configs,
++                                uint32_t* num_configs);
++    hwc2_error_t hwc2_compat_display_set_active_config(
++                                hwc2_compat_display_t* display,
++                                hwc2_config_t config);
+ 
+     hwc2_error_t hwc2_compat_display_accept_changes(hwc2_compat_display_t* display);
+     hwc2_compat_layer_t* hwc2_compat_display_create_layer(hwc2_compat_display_t*
