@@ -518,7 +518,8 @@ Discussion: [UBports forum — Pixel Fold (felix) porting topic](https://forums.
 
 ### Upstream contributions
 
-Fixes found while porting felix that are useful beyond this device are sent upstream:
+Fixes found while porting felix that are useful beyond this device are offered upstream.
+Full list, with what is still to propose: [docs/16-upstream-status.md](docs/16-upstream-status.md).
 
 | Project | What | Link |
 |---|---|---|
