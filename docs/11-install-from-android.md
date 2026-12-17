@@ -95,7 +95,7 @@ Then slot A only; bootloader and radio untouched. Full command list:
 `vendor_boot`, `vendor_kernel_boot` and `dtbo`, reboot to fastbootd, resize
 `system_a` and flash `rootfs.img` to it, then go back to the bootloader
 (`fastboot reboot bootloader`) to `erase userdata` and `metadata`, and reboot.
-The erase fails in fastbootd. The release's `FLASH.md` has the exact commands.
+The erase fails in fastbootd. [INSTALL.md](../INSTALL.md) has the exact commands.
 
 ## Step 6 — First boot
 

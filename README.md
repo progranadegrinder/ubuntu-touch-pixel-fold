@@ -15,17 +15,26 @@ Maintainer: **Sandro Rei** ([@sandrrei](https://github.com/sandrrei))
 
 ## Downloads
 
-**Public image — build 2026-12-06.** Unofficial, work in progress — flash at your own risk.
+**Public image: build 2026-12-06.** Unofficial, work in progress, flash at your own risk.
 
-> Build 2026-12-06: Waydroid sound (a radio, a podcast) keeps playing with the
-> screen off, and Waydroid is now an optional install (see below).
+➡️ **https://nextcloud.srei.duckdns.org/s/tHwJNt5PYBr5JoT**
 
-> Build 2026-12-04 did not boot on a clean install. Wrong permissions on system
-> directories stopped Lomiri from starting, fold switching was disabled, and the
-> flash steps erased `userdata` in fastbootd, where it fails. Build 2026-12-05 fixes
-> all three and was tested with a clean install on my own Pixel Fold. If you
-> downloaded 2026-12-04, download again.
->
+**How to install: [INSTALL.md](INSTALL.md)**, one guide with every command. Read its rules
+and check the slot of your phone before you flash anything.
+
+| In the share | What it is |
+|---|---|
+| `INSTALL.md` | the guide |
+| `felix-ut-<date>` | Ubuntu Touch: boot images, `rootfs.img` |
+| `felix-waydroid-<date>` | Android images for Waydroid (optional), newest 2026-12-17 |
+| `waydroid` | copy of the newest Waydroid images, used by `felix-waydroid-setup` |
+
+What changed is in the `CHANGES.md` of each folder. Verify your download before flashing:
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
 > eSIM: install USim from the OpenStore. After you switch a profile on or off in
 > USim, restart oFono so the modem picks up the change. Run this in a terminal or
 > over SSH (it asks for your passcode):
@@ -36,14 +45,6 @@ Maintainer: **Sandro Rei** ([@sandrrei](https://github.com/sandrrei))
 >
 > The mobile network appears after a few seconds. If a profile shows as enabled but
 > there is still no network, switch it off and on again in USim, then restart oFono.
-
-➡️ **https://nextcloud.srei.duckdns.org/s/tHwJNt5PYBr5JoT**
-
-The share holds the boot images, `rootfs.img`, the device tarball, `FLASH.md` (flashing steps) and `SHA256SUMS`. Verify your download before flashing:
-
-```sh
-sha256sum -c SHA256SUMS
-```
 
 ### Waydroid (optional)
 
@@ -82,7 +83,7 @@ Trouble downloading or flashing? Post in the [XDA thread](https://xdaforums.com/
 
 Flash the prebuilt image above, or build it yourself. Pick the path for what the phone runs now:
 
-- **Coming from stock Android or another OS** — a fresh install that **erases the phone**: follow [docs/11-install-from-android.md](docs/11-install-from-android.md). It walks through unlocking, the backup, the bootloader-free Android 16 base, building and flashing.
+- **Coming from stock Android or another OS** — a fresh install that **erases the phone**: follow [INSTALL.md](INSTALL.md). To build the images yourself, see [docs/11-install-from-android.md](docs/11-install-from-android.md).
 - **Already running this port** — apply an update **without wiping**: follow [docs/10-updating-a-running-device.md](docs/10-updating-a-running-device.md).
 
 > ⚠️ This device has **anti-rollback = 2**: never flash `bootloader`, `radio`, or an older `bootloader-felix-*.img`, and never run a factory `flash-all.sh` that includes them. Keep the stock Android 17 bootloader and baseband. Full safety rules in [docs/11](docs/11-install-from-android.md#-the-hard-safety-rules).
