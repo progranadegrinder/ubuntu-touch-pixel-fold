@@ -129,9 +129,10 @@ table whenever a fix is tested through the overlay.
 
 Open Waydroid from its icon, then:
 
-    sudo waydroid shell -- getprop ro.vendor.build.date
+    sha256sum ~/waydroid-images/*.img               # must equal images/SHA256SUMS on the PC
     sudo waydroid shell -- dumpsys media.player | grep -oE 'c2\.(ffmpeg|android)\.(aac|av1|h264)\.decoder' | sort -u
 
+(`ro.vendor.build.date` does not help: it can keep the date of an older build.)
 The second command must list only `c2.android.aac.decoder` and
 `c2.ffmpeg.h264.decoder`. Then try:
 

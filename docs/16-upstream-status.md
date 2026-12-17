@@ -7,9 +7,10 @@ Last checked against the two repositories on 2026-12-17.
 **Before proposing anything:**
 
 - Everything here was written with AI help (Claude). Say so in the merge request.
-- UBports currently does not merge AI-generated contributions. Keep the patches
-  here and do not open new merge requests there until that changes. Other
-  projects have their own rules: read them first.
+- UBports currently does not merge AI-generated contributions. One merge request
+  was blocked for that reason and closed; the three below stay open until the
+  maintainers answer. Keep new patches here and do not open more merge requests
+  there until that changes. Other projects have their own rules: read them first.
 - Check that the bug still exists in the project's current code, rebase, build
   and test again. The patches here are against the versions that Ubuntu Touch
   24.04-2.x ships.
@@ -19,9 +20,9 @@ Last checked against the two repositories on 2026-12-17.
 
 | Project | Change | Link | State |
 |---|---|---|---|
-| Halium kernel `android14-6.1-halium` | Bluetooth: no suspend notifier for vhci, so the device can suspend | [MR !12](https://gitlab.com/ubports/porting/community-ports/android12/generic/kernel-android-common/-/merge_requests/12) | on hold (AI contributions) |
-| `qtubuntu-camera` | Optional capture orientation per camera (`tools/qtubuntu-camera/0001`) | [MR !33](https://gitlab.com/ubports/development/core/hybris-support/qtubuntu-camera/-/merge_requests/33) | on hold (AI contributions) |
-| Lomiri | Launcher keeps pinned apps when the application manager is set again (`tools/lomiri-launcher/0001`) | [MR !374](https://gitlab.com/ubports/development/core/lomiri/-/merge_requests/374) | on hold (AI contributions) |
+| Halium kernel `android14-6.1-halium` | Bluetooth: no suspend notifier for vhci, so the device can suspend | [MR !12](https://gitlab.com/ubports/porting/community-ports/android12/generic/kernel-android-common/-/merge_requests/12) | open, waiting for an answer (2026-12-17) |
+| `qtubuntu-camera` | Optional capture orientation per camera (`tools/qtubuntu-camera/0001`) | [MR !33](https://gitlab.com/ubports/development/core/hybris-support/qtubuntu-camera/-/merge_requests/33) | open, waiting for an answer (2026-12-17) |
+| Lomiri | Launcher keeps pinned apps when the application manager is set again (`tools/lomiri-launcher/0001`) | [MR !374](https://gitlab.com/ubports/development/core/lomiri/-/merge_requests/374) | open, waiting for an answer (2026-12-17) |
 | `lomiri-indicator-network` | Modems share index -1 and overwrite each other's icon | [Issue #122](https://gitlab.com/ubports/development/core/lomiri-indicator-network/-/work_items/122) | reported, no patch |
 | Waydroid | Findings on Halium 16 hosts | [waydroid#1571](https://github.com/waydroid/waydroid/issues/1571) | reported |
 
