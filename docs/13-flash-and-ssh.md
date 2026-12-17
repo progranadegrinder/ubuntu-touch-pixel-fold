@@ -19,6 +19,13 @@ partitions are only writable in one of them.
 
 ## Flash (slot A; never touch bootloader/radio — anti-rollback = 2)
 
+**0. Coming from Android: verified boot off, in the BOOTLOADER.** The stock
+`vbmeta` has the verification on. Use the `vbmeta.img` of the Android 16 factory
+image you flashed as the base. Not needed if the phone already ran this port:
+```sh
+fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta.img
+```
+
 **1. Boot chain — in the BOOTLOADER:**
 ```sh
 cd out                          # or out-before-bt, etc.

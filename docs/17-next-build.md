@@ -29,12 +29,14 @@ Check before building:
 
 With the release:
 
+- [ ] `FLASH.md`: start from the corrected one in `out-release-20261206` (with step 0, `vbmeta`), and make `SHA256SUMS` after the last change to it
 - [ ] README: "Problems? Type `fx` in the Terminal and choose the report", and what the report contains
 - [ ] mark features without a clean-install test as "new, not yet tested on a clean install"
 
 ## Next Waydroid image
 
 - [ ] `external_stagefright-plugins/0001` (video in Facebook); then remove the overlay file from the phone, step 5 of the guide
+- [ ] upload the new `system.img`, `vendor.img` and `SHA256SUMS` to the folder `waydroid` of the public share too: `felix-waydroid-setup` downloads only from there. On 2026-12-17 it still had the images of 12-06, while the newer ones were in `waydroid-felix-a16-20261211`
 
 ## To look into (found with `felix-report` on 2026-12-17)
 
