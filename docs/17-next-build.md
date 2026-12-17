@@ -18,6 +18,7 @@ Ready in the overlay, check them on a clean install:
 - [ ] `felix-charge-limit`: stop charging at 80 %, off by default
 - [ ] fingerprint bridge v3
 - [ ] `felix-data-watchdog` with the DNS check
+- [ ] `felix-waydroid-power`: Android leaves Doze before anything else when the screen comes on
 - [ ] kernel patch `0002-pcie-exynos-keep-normal-link-starts-out-of-dmesg` (needs a new `vendor_kernel_boot`)
 
 Check before building:
@@ -37,7 +38,6 @@ With the release:
 
 ## To look into (found with `felix-report` on 2026-12-17)
 
-- [ ] Slow network in Waydroid: not caught yet. Both reports were made with Android in Doze (screen off), where failing connections are normal. Make one with the screen on, while it is slow. `felix-waydroid-power` now ends Doze before it does anything else
 - [ ] Something asks for Android's battery health service once a second (`IHealth/default` in `dmesg`), stopped by `felix-power-tweaks`: find who, and whether it costs battery
 - [ ] `media-hub` crashed once (BUS, 00:26:38) and restarted by itself: see the Pure Maps problem
 
