@@ -1,0 +1,288 @@
+Description: hybris: double tap to wake through the sensor hub
+ On the Pixel Fold the taps on a display that is off are only reported by
+ private one-shot sensors of the sensors HAL, which takes a single client. So
+ sensorfw counts them: two taps close together send KEY_WAKEUP from a virtual
+ input device. Optional configuration [hybrisDoubleTap]; does nothing without
+ it, or while the switch file does not say "1".
+Author: Sandro Rei <3594829-sandrrei@users.noreply.gitlab.com>
+Forwarded: not-needed
+---
+diff --git a/core/hybrisadaptor.cpp b/core/hybrisadaptor.cpp
+index 95f6aef..9c69717 100644
+--- a/core/hybrisadaptor.cpp
++++ b/core/hybrisadaptor.cpp
+@@ -32,8 +32,10 @@
+ #include <unistd.h>
+ #include <sys/ioctl.h>
+ #include <linux/input.h>
++#include <linux/uinput.h>
+ #include <QDir>
+ #include <QSet>
++#include <QFileSystemWatcher>
+ #include <errno.h>
+ #include <time.h>
+ #include <signal.h>
+@@ -377,6 +379,7 @@ void HybrisManager::initManager()
+     }
+ 
+     initFoldSwitch();
++    initDoubleTap();
+ }
+ 
+ HybrisManager::~HybrisManager()
+@@ -508,6 +511,195 @@ void HybrisManager::switchSensorForType(int type, int index)
+                        << m_backend->sensorName(index) << (wasActive ? "(active)" : "");
+ }
+ 
++/* felix: double tap to wake. With the display off, the touch controllers of the
++ * Pixel Fold are read by the sensor hub, which reports every single tap through
++ * a private one-shot sensor (one for each display). Two taps close together in
++ * time and place send KEY_WAKEUP from a virtual input device, as the touch
++ * drivers of other phones do. Optional configuration:
++ *
++ *   [hybrisDoubleTap]
++ *   switch=/run/felix/double-tap-to-wake   ; "1" = on, anything else = off
++ *   sensor1=FST2 Touch Gesture Sensor      ; up to sensor9
++ *   maxGap=500                             ; ms between the two taps
++ *   maxGapAsleep=1500                      ; the same, if the first tap woke the phone
++ *   maxDistance=350                        ; pixels, in x and in y
++ *   log=1                                  ; write every tap to the log
++ *
++ * The sensors are only active while the switch is on.
++ *
++ * If the phone was suspended, the first tap arrives 100 to 150 ms late, and only
++ * then can the one-shot sensor be armed again: a quick second tap is lost. So
++ * the phone is kept awake a little longer and the next tap counts as the second.
++ */
++void HybrisManager::initDoubleTap()
++{
++    SensorFrameworkConfig *config = SensorFrameworkConfig::configuration();
++    m_tapSwitch = config->value(QStringLiteral("hybrisDoubleTap/switch"), QString());
++    if (m_tapSwitch.isEmpty() || m_tapWatcher)
++        return;
++    m_tapMaxGap = config->value<int>(QStringLiteral("hybrisDoubleTap/maxGap"), 500);
++    m_tapMaxGapAsleep = config->value<int>(QStringLiteral("hybrisDoubleTap/maxGapAsleep"), 1500);
++    m_tapLog = config->value<int>(QStringLiteral("hybrisDoubleTap/log"), 0) != 0;
++    m_tapMaxDistance = config->value<int>(QStringLiteral("hybrisDoubleTap/maxDistance"), 350);
++
++    for (int n = 1; n <= 9; ++n) {
++        QString name = config->value(QStringLiteral("hybrisDoubleTap/sensor%1").arg(n), QString());
++        if (name.isEmpty())
++            continue;
++        bool found = false;
++        for (int i = 0; i < m_backend->sensorCount(); ++i) {
++            /* the names in the HAL may end in " (wake-up)" */
++            if (QString::fromUtf8(m_backend->sensorName(i)).startsWith(name)) {
++                m_tapSensors.insert(m_backend->handle(i));
++                found = true;
++            }
++        }
++        if (!found)
++            qCWarning(lcSensorFw) << "double tap: no such sensor:" << name;
++    }
++    if (m_tapSensors.isEmpty())
++        return;
++
++    m_tapWatcher = new QFileSystemWatcher(this);
++    if (!m_tapWatcher->addPath(m_tapSwitch))
++        qCWarning(lcSensorFw) << "double tap: cannot watch" << m_tapSwitch;
++    QObject::connect(m_tapWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
++        /* a file that was replaced, not rewritten, has to be added again */
++        if (!m_tapWatcher->files().contains(path) && QFile::exists(path))
++            m_tapWatcher->addPath(path);
++        applyTapSwitch();
++    });
++    applyTapSwitch();
++}
++
++void HybrisManager::applyTapSwitch()
++{
++    QFile file(m_tapSwitch);
++    bool on = file.open(QIODevice::ReadOnly) && file.readAll().trimmed() == "1";
++    if (on == m_tapEnabled)
++        return;
++    if (on && !openTapKey())
++        return;
++
++    m_tapEnabled = on;
++    m_lastTapSensor = -1;
++    for (int handle : m_tapSensors) {
++        if (on)
++            setDelay(handle, 0, true);
++        if (!setActive(handle, on))
++            qCWarning(lcSensorFw) << "double tap: cannot switch sensor" << handle;
++    }
++    qCWarning(lcSensorFw) << "double tap:" << (on ? "on" : "off");
++}
++
++bool HybrisManager::openTapKey()
++{
++    if (m_tapKeyFd != -1)
++        return true;
++
++    int fd = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd == -1) {
++        qCWarning(lcSensorFw) << "double tap: /dev/uinput:" << ::strerror(errno);
++        return false;
++    }
++    struct uinput_setup setup;
++    memset(&setup, 0, sizeof setup);
++    setup.id.bustype = BUS_VIRTUAL;
++    strncpy(setup.name, "sensorfw double tap", sizeof setup.name - 1);
++    if (::ioctl(fd, UI_SET_EVBIT, EV_KEY) == -1
++        || ::ioctl(fd, UI_SET_KEYBIT, KEY_WAKEUP) == -1
++        || ::ioctl(fd, UI_DEV_SETUP, &setup) == -1
++        || ::ioctl(fd, UI_DEV_CREATE) == -1) {
++        qCWarning(lcSensorFw) << "double tap: uinput:" << ::strerror(errno);
++        ::close(fd);
++        return false;
++    }
++    m_tapKeyFd = fd; /* the kernel removes the device when the process ends */
++    return true;
++}
++
++void HybrisManager::sendTapKey()
++{
++    struct input_event ev[4];
++    memset(ev, 0, sizeof ev);
++    ev[0].type = EV_KEY;
++    ev[0].code = KEY_WAKEUP;
++    ev[0].value = 1;
++    ev[1].type = EV_SYN;
++    ev[1].code = SYN_REPORT;
++    ev[2] = ev[0];
++    ev[2].value = 0;
++    ev[3] = ev[1];
++    if (::write(m_tapKeyFd, ev, sizeof ev) != (ssize_t)sizeof ev)
++        qCWarning(lcSensorFw) << "double tap: key not sent:" << ::strerror(errno);
++}
++
++void HybrisManager::handleTap(const sensors_event_t &data)
++{
++    if (!m_tapEnabled)
++        return;
++
++    /* how long ago was the tap? Awake it is a few ms */
++    struct timespec ts;
++    clock_gettime(CLOCK_BOOTTIME, &ts);
++    qint64 arrived = ts.tv_sec * 1000000000LL + ts.tv_nsec;
++    qint64 late = (arrived - data.timestamp) / 1000000;
++    bool asleep = late >= 50 && late < 5000;
++
++    /* One-shot sensors switch themselves off after an event. Only switch on
++     * again, as Android does: every call to the HAL costs time here. */
++    int index = indexForHandle(data.sensor);
++    if (index != -1)
++        m_sensorState[index].m_active = false;
++    bool armed = setActive(data.sensor, true);
++
++    float pos[2];
++#ifdef USE_BINDER
++    memcpy(pos, &data.u, sizeof pos);
++#else
++    memcpy(pos, data.data, sizeof pos);
++#endif
++    qint64 gap = (data.timestamp - m_lastTapTime) / 1000000;
++    bool second = data.sensor == m_lastTapSensor
++        && gap > 0 && gap <= (m_lastTapAsleep ? m_tapMaxGapAsleep : m_tapMaxGap)
++        && qAbs(pos[0] - m_lastTapX) <= m_tapMaxDistance
++        && qAbs(pos[1] - m_lastTapY) <= m_tapMaxDistance;
++
++    if (m_tapLog) {
++        clock_gettime(CLOCK_BOOTTIME, &ts);
++        qint64 done = ts.tv_sec * 1000000000LL + ts.tv_nsec;
++        qCWarning(lcSensorFw) << "tap: sensor" << data.sensor << "at" << pos[0] << pos[1]
++                              << "late" << late << "ms, armed" << armed << "after"
++                              << (done - arrived) / 1000000 << "ms, gap"
++                              << (m_lastTapSensor == -1 ? qint64(-1) : gap) << "ms"
++                              << (second ? "-> second" : "-> first");
++    }
++
++    if (second) {
++        m_lastTapSensor = -1;
++        sendTapKey();
++        return;
++    }
++    if (asleep)
++        holdTapWakeLock();
++    m_lastTapSensor = data.sensor;
++    m_lastTapAsleep = asleep;
++    m_lastTapTime = data.timestamp;
++    m_lastTapX = pos[0];
++    m_lastTapY = pos[1];
++}
++
++void HybrisManager::holdTapWakeLock()
++{
++    int fd = ::open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
++    if (fd == -1)
++        return;
++    QByteArray lock = "sensorfwd_double_tap " + QByteArray::number((m_tapMaxGapAsleep + 300) * 1000000LL);
++    if (::write(fd, lock.constData(), lock.size()) == -1)
++        qCWarning(lcSensorFw) << "double tap: wake lock:" << ::strerror(errno);
++    ::close(fd);
++}
++
+ void HybrisManager::cleanup()
+ {
+     /* Stop any sensors that are active
+@@ -979,6 +1171,9 @@ int HybrisManager::processEvents(const sensors_event_t *buffer, int numEvents)
+             fallback->type = fallback->sensor = 0;
+         }
+ 
++        if (m_tapSensors.contains(data.sensor))
++            handleTap(data);
++
+         processSample(data);
+     }
+     return wakeupEventCount;
+diff --git a/core/hybrisadaptor.h b/core/hybrisadaptor.h
+index e698fe4..b0238cc 100644
+--- a/core/hybrisadaptor.h
++++ b/core/hybrisadaptor.h
+@@ -27,6 +27,7 @@
+ #include <QTimer>
+ #include <QFile>
+ #include <QSocketNotifier>
++#include <QSet>
+ 
+ #include "deviceadaptor.h"
+ 
+@@ -34,6 +35,8 @@
+ 
+ #include <pthread.h>
+ 
++class QFileSystemWatcher;
++
+ /* Older devices probably have old android hal and thus do
+  * not define sensor all sensor types that have been added
+  * later on -> In order to both use symbolic names and
+@@ -257,6 +260,28 @@ private:
+     void switchSensorForType(int type, int index);
+     int              m_foldFd = -1;
+     QSocketNotifier *m_foldNotifier = nullptr;
++
++    /* felix: double tap to wake (see initDoubleTap() in hybrisadaptor.cpp) */
++    void initDoubleTap();
++    void applyTapSwitch();
++    bool openTapKey();
++    void sendTapKey();
++    void handleTap(const sensors_event_t &data);
++    void holdTapWakeLock();
++    QString             m_tapSwitch;
++    QFileSystemWatcher *m_tapWatcher = nullptr;
++    QSet<int>           m_tapSensors;
++    bool                m_tapEnabled = false;
++    int                 m_tapKeyFd = -1;
++    int                 m_tapMaxGap = 500;
++    int                 m_tapMaxGapAsleep = 1500;
++    bool                m_tapLog = false;
++    bool                m_lastTapAsleep = false;
++    int                 m_tapMaxDistance = 350;
++    int                 m_lastTapSensor = -1;
++    qint64              m_lastTapTime = 0;
++    float               m_lastTapX = 0;
++    float               m_lastTapY = 0;
+     int                           m_eventPipeReadFd;
+     int                           m_eventPipeWriteFd;
+     QSocketNotifier              *m_eventPipeNotifier;

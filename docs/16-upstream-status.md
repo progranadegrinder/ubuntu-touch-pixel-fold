@@ -70,6 +70,7 @@ before updating the phone.
 |---|---|---|---|
 | `qtmir` | Two panels, live switch on fold and unfold | `tools/qtmir-build/patches/0001`, `0003`, `0005`–`0010` | a generic design for foldables; talk to the maintainers first |
 | `sensorfw` | Switch sensors on fold | `tools/sensorfw/0002` | as above |
+| `sensorfw` | Double tap to wake through the sensor hub, for phones whose touch driver has no gesture switch (Tensor Pixels); repowerd and System Settings already have their side | `tools/sensorfw/0003` | as above; tuning not finished |
 | `qtubuntu-camera` | Mirror per sensor | `tools/qtubuntu-camera/0002` | depends on !33 |
 | `bluebinder` | Call audio over PCM | `tools/bluebinder/0001` | an option instead of a fixed value |
 | `ofono-binder-plugin` | IMS data profile | `patches/0001` | tests on other modems |
