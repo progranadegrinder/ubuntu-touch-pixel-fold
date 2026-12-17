@@ -1,0 +1,46 @@
+From: Sandro <sandrrei@users.noreply.github.com>
+Subject: [PATCH] c2: do not offer the FFmpeg AV1 and AAC decoders
+
+On the arm64 build neither can decode what Facebook sends:
+
+- c2.ffmpeg.av1.decoder: FFmpeg is built without libdav1d, its own av1
+  decoder needs hardware ("Your platform doesn't support hardware
+  accelerated AV1 decoding"): videos with sound only.
+- c2.ffmpeg.aac.decoder: xHE-AAC is incomplete ("AAC USAC Mps212 is not
+  implemented"): sound that stops, player stuck with a full buffer.
+
+Without their XML entries the applications pick H.264 or VP9 (FFmpeg) and
+c2.android.aac.decoder. Tested on the Pixel Fold with Facebook.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/codec2/media_codecs_ffmpeg_c2.xml b/codec2/media_codecs_ffmpeg_c2.xml
+index 8748f45..0ed403d 100644
+--- a/codec2/media_codecs_ffmpeg_c2.xml
++++ b/codec2/media_codecs_ffmpeg_c2.xml
+@@ -17,11 +17,6 @@
+ <MediaCodecs>
+     <Decoders>
+         <!-- audio codecs -->
+-        <MediaCodec name="c2.ffmpeg.aac.decoder"    type="audio/mp4a-latm">
+-            <Alias name="OMX.ffmpeg.aac.decoder" />
+-            <Limit name="channel-count" max="8" />
+-            <Limit name="sample-rate" ranges="8000-192000" />
+-        </MediaCodec>
+         <MediaCodec name="c2.ffmpeg.ac3.decoder"    type="audio/ac3" >
+             <Alias name="OMX.ffmpeg.ac3.decoder" />
+             <Limit name="channel-count" max="8" />
+@@ -93,13 +88,6 @@
+             <Feature name="adaptive-playback" />
+             <Feature name="low-latency" />
+         </MediaCodec>
+-        <MediaCodec name="c2.ffmpeg.av1.decoder"   type="video/av01">
+-            <Alias name="OMX.ffmpeg.av1.decoder" />
+-            <Limit name="size" min="2x2" max="2048x2048" />
+-            <Limit name="alignment" value="2x2" />
+-            <Feature name="adaptive-playback" />
+-            <Feature name="low-latency" />
+-        </MediaCodec>
+         <MediaCodec name="c2.ffmpeg.h263.decoder"   type="video/3gpp">
+             <Alias name="OMX.ffmpeg.h263.decoder" />
+             <Limit name="size" min="2x2" max="2048x2048" />
