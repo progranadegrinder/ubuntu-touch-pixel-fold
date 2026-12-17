@@ -1,0 +1,141 @@
+#!/bin/bash
+# Runtime 60 Hz / 120 Hz refresh-rate selector for Pixel Fold (felix).
+# Uses qtmir DisplayConfigurationPolicy + FoldWatcher (no Lomiri restart needed).
+set -euo pipefail
+
+CONFIG_FILE="${QTMIR_REFRESH_RATE_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/felix-refresh-rate}"
+MIR_SOCK="${MIR_SOCKET:-/run/user/$(id -u)/mir_socket}"
+INNER_SYSFS="/sys/devices/platform/1c2c0000.drmdsim/1c2c0000.drmdsim.0"
+COVER_SYSFS="/sys/devices/platform/1c2d0000.drmdsim/1c2d0000.drmdsim.0"
+
+read_pref() {
+    if [ -r "$CONFIG_FILE" ]; then
+        local val
+        val="$(tr -d '[:space:]' < "$CONFIG_FILE" 2>/dev/null || true)"
+        if [ "$val" = "60" ] || [ "$val" = "120" ]; then
+            echo "$val"
+            return 0
+        fi
+    fi
+    echo "120"
+}
+
+active_mir_rate() {
+    if ! command -v mirout >/dev/null 2>&1 || [ ! -S "$MIR_SOCK" ]; then
+        return 1
+    fi
+    mirout "$MIR_SOCK" 2>/dev/null | awk '
+        /^Output [0-9]+:.*enabled, on/ { active=1; next }
+        /^Output / { active=0; next }
+        active && /\*/ {
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /\*/) {
+                    gsub(/[*+]/, "", $i)
+                    printf "%.0f\n", $i
+                    exit
+                }
+            }
+        }
+    '
+}
+
+write_pref() {
+    local target="$1"
+    mkdir -p "$(dirname "$CONFIG_FILE")"
+    local tmp
+    tmp="$(mktemp "$(dirname "$CONFIG_FILE")/.felix-refresh-rate.XXXXXX")"
+    printf '%s\n' "$target" > "$tmp"
+    mv -f "$tmp" "$CONFIG_FILE"
+}
+
+wait_for_rate() {
+    local target="$1"
+    local i cur
+    for i in $(seq 1 25); do
+        cur="$(active_mir_rate || true)"
+        if [ "$cur" = "$target" ]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+show_status() {
+    local pref source_note
+    if [ -r "$CONFIG_FILE" ]; then
+        local raw
+        raw="$(tr -d '[:space:]' < "$CONFIG_FILE" 2>/dev/null || true)"
+        if [ "$raw" = "60" ] || [ "$raw" = "120" ]; then
+            pref="$raw"
+            source_note="$CONFIG_FILE"
+        else
+            pref="120"
+            source_note="default (invalid value in $CONFIG_FILE)"
+        fi
+    else
+        pref="120"
+        source_note="default ($CONFIG_FILE not set)"
+    fi
+
+    echo "Requested refresh rate: ${pref} Hz (${source_note})"
+
+    if command -v mirout >/dev/null 2>&1 && [ -S "$MIR_SOCK" ]; then
+        echo "Active Mir outputs ($MIR_SOCK):"
+        mirout "$MIR_SOCK" 2>/dev/null | grep -E "^Output [12]:|1840x2208|1080x2092" || true
+    else
+        echo "Active Mir outputs: unavailable ($MIR_SOCK)"
+    fi
+
+    if [ -r "$INNER_SYSFS/refresh_rate" ]; then
+        local ir ip
+        ir="$(cat "$INNER_SYSFS/refresh_rate" 2>/dev/null || echo "?")"
+        ip="$(cat "$INNER_SYSFS/power_state" 2>/dev/null || echo "?")"
+        echo "Inner panel (samsung-ana6707-f10): sysfs=${ir} Hz, power=${ip}"
+    fi
+    if [ -r "$COVER_SYSFS/refresh_rate" ]; then
+        local cr cp
+        cr="$(cat "$COVER_SYSFS/refresh_rate" 2>/dev/null || echo "?")"
+        cp="$(cat "$COVER_SYSFS/power_state" 2>/dev/null || echo "?")"
+        echo "Cover panel (ea8182-f10):          sysfs=${cr} Hz, power=${cp}"
+    fi
+}
+
+set_rate() {
+    local target="$1"
+    write_pref "$target"
+    if wait_for_rate "$target"; then
+        echo "Switched active display mode to ${target} Hz."
+    else
+        echo "Preference set to ${target} Hz (waiting for display wake or qtmir toggle support)."
+    fi
+    show_status
+}
+
+usage() {
+    echo "Usage: $(basename "$0") {60|120|toggle|status}" >&2
+    exit 2
+}
+
+case "${1:-status}" in
+    60)
+        set_rate 60
+        ;;
+    120)
+        set_rate 120
+        ;;
+    toggle)
+        cur="$(read_pref)"
+        if [ "$cur" = "120" ]; then
+            set_rate 60
+        else
+            set_rate 120
+        fi
+        ;;
+    status)
+        show_status
+        ;;
+    *)
+        usage
+        ;;
+esac

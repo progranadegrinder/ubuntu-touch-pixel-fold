@@ -1,0 +1,41 @@
+>>> LIVE_SWITCH_TO_60 <<<
+Switched active display mode to 60 Hz.
+Inner panel (samsung-ana6707-f10): sysfs=120 Hz, power=Off, HWC config=37 (120 Hz)
+Cover panel (ea8182-f10):          sysfs=60 Hz, power=On, HWC config=38 (60 Hz)
+>>> LIVE_SWITCH_TO_120 <<<
+Switched active display mode to 120 Hz.
+Inner panel (samsung-ana6707-f10): sysfs=120 Hz, power=Off, HWC config=37 (120 Hz)
+Cover panel (ea8182-f10):          sysfs=120 Hz, power=On, HWC config=39 (120 Hz)
+qt.scenegraph.general: Animation Driver: using vsync: 8.33 ms
+qt.scenegraph.general: Animation Driver: using vsync: 8.33 ms
+qml: ANIM_CYCLE #1 wall_ms=1057 (expected=1000)
+qml: PHASE3_SEC s=1 fps=121 avg_ms=8.31 p50=8 p99=11 max=12 1pct_low=91
+qml: ANIM_CYCLE #2 wall_ms=1014 (expected=1000)
+qml: PHASE3_SEC s=2 fps=120 avg_ms=8.45 p50=8 p99=15 max=19 1pct_low=67
+qml: ANIM_CYCLE #3 wall_ms=1003 (expected=1000)
+qml: PHASE3_SEC s=3 fps=120 avg_ms=8.36 p50=8 p99=11 max=14 1pct_low=91
+qml: ANIM_CYCLE #4 wall_ms=999 (expected=1000)
+qml: PHASE3_SEC s=4 fps=120 avg_ms=8.32 p50=8 p99=13 max=15 1pct_low=77
+qml: ANIM_CYCLE #5 wall_ms=1053 (expected=1000)
+qml: PHASE3_SEC s=5 fps=87 avg_ms=12.11 p50=10 p99=21 max=21 1pct_low=48
+qml: ANIM_CYCLE #6 wall_ms=1004 (expected=1000)
+qml: PHASE3_SEC s=6 fps=60 avg_ms=16.72 p50=17 p99=21 max=21 1pct_low=48
+qml: ANIM_CYCLE #7 wall_ms=995 (expected=1000)
+qml: PHASE3_SEC s=7 fps=60 avg_ms=16.60 p50=17 p99=18 max=18 1pct_low=56
+qml: ANIM_CYCLE #8 wall_ms=1000 (expected=1000)
+qml: PHASE3_SEC s=8 fps=60 avg_ms=16.68 p50=17 p99=25 max=25 1pct_low=40
+qml: ANIM_CYCLE #9 wall_ms=999 (expected=1000)
+qml: PHASE3_SEC s=9 fps=60 avg_ms=16.63 p50=17 p99=19 max=19 1pct_low=53
+qml: ANIM_CYCLE #10 wall_ms=997 (expected=1000)
+qml: PHASE3_SEC s=10 fps=78 avg_ms=12.76 p50=15 p99=21 max=21 1pct_low=48
+qml: ANIM_CYCLE #11 wall_ms=998 (expected=1000)
+qml: PHASE3_SEC s=11 fps=120 avg_ms=8.34 p50=8 p99=10 max=10 1pct_low=100
+qml: ANIM_CYCLE #12 wall_ms=999 (expected=1000)
+qml: PHASE3_SEC s=12 fps=120 avg_ms=8.32 p50=8 p99=14 max=14 1pct_low=71
+qml: ANIM_CYCLE #13 wall_ms=1000 (expected=1000)
+qml: PHASE3_SEC s=13 fps=120 avg_ms=8.33 p50=8 p99=11 max=12 1pct_low=91
+qml: ANIM_CYCLE #14 wall_ms=1000 (expected=1000)
+qml: PHASE3_SEC s=14 fps=120 avg_ms=8.33 p50=8 p99=14 max=15 1pct_low=71
+qml: PHASE3_SEC s=15 fps=2 avg_ms=8.00 p50=8 p99=8 max=8 1pct_low=125
+qml: PHASE3_SEC s=16 fps=0 (IDLE)
+LOMIRI_PID_CHECK before=32872 after=32872

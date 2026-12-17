@@ -1,0 +1,169 @@
+diff --git a/src/platforms/mirserver/displayconfigurationpolicy.cpp b/src/platforms/mirserver/displayconfigurationpolicy.cpp
+index 8076b34..4b8dc28 100644
+--- a/src/platforms/mirserver/displayconfigurationpolicy.cpp
++++ b/src/platforms/mirserver/displayconfigurationpolicy.cpp
+@@ -37,6 +37,7 @@
+
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <thread>
+
+ #define ENV_GRID_UNIT_PX "GRID_UNIT_PX"
+@@ -217,6 +218,64 @@ bool qtmirFoldedState()
+     return false;
+ }
+
++// Runtime-selectable refresh rate preference (60 or 120 Hz; missing/invalid -> 120).
++int qtmirPreferredRefreshRateHz()
++{
++    QString path;
++    if (qEnvironmentVariableIsSet("QTMIR_REFRESH_RATE_PATH")) {
++        path = QString::fromLocal8Bit(qgetenv("QTMIR_REFRESH_RATE_PATH"));
++    } else {
++        const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
++        if (!xdg.isEmpty()) {
++            path = QString::fromLocal8Bit(xdg) + QStringLiteral("/felix-refresh-rate");
++        } else {
++            const QByteArray home = qgetenv("HOME");
++            const QString base = home.isEmpty()
++                ? QStringLiteral("/home/phablet")
++                : QString::fromLocal8Bit(home);
++            path = base + QStringLiteral("/.config/felix-refresh-rate");
++        }
++    }
++    QFile f(path);
++    if (!f.open(QIODevice::ReadOnly))
++        return 120;
++    bool ok = false;
++    const int hz = f.read(32).trimmed().toInt(&ok);
++    if (ok && (hz == 60 || hz == 120))
++        return hz;
++    return 120;
++}
++
++namespace {
++
++void selectModeForRefreshRate(mg::UserDisplayConfigurationOutput &output, int targetHz)
++{
++    if (output.modes.empty())
++        return;
++
++    const size_t refIdx = output.current_mode_index < output.modes.size()
++        ? output.current_mode_index
++        : (output.preferred_mode_index < output.modes.size() ? output.preferred_mode_index : 0u);
++    const auto targetSize = output.modes[refIdx].size;
++
++    size_t bestIdx = refIdx;
++    double bestDiff = 1e9;
++    for (size_t i = 0; i < output.modes.size(); ++i) {
++        if (output.modes[i].size != targetSize)
++            continue;
++        const double diff = std::fabs(output.modes[i].vrefresh_hz - static_cast<double>(targetHz));
++        if (diff < bestDiff) {
++            bestDiff = diff;
++            bestIdx = i;
++        }
++    }
++    if (bestDiff <= 2.0) {
++        output.current_mode_index = static_cast<uint32_t>(bestIdx);
++    }
++}
++
++} // namespace
++
+ struct DisplayConfigurationPolicy::Private
+ {
+     Private()
+@@ -261,6 +320,8 @@ void DisplayConfigurationPolicy::apply_to(mg::DisplayConfiguration& conf)
+             }
+         });
+
+     if (qtmirFoldablePanels() && phoneDetected && screenCount > 1) {
++        const int targetRefreshHz = qtmirPreferredRefreshRateHz();
++
+         const bool folded = qtmirFoldedState();
+         auto isInner = [](mg::DisplayConfigurationOutputType type) {
+@@ -290,9 +351,10 @@ void DisplayConfigurationPolicy::apply_to(mg::DisplayConfiguration& conf)
+                 output.form_factor = mir_form_factor_phone;
+                 output.scale = d->m_defaultScale;
+                 output.top_left = mir::geometry::Point{0, 0};
++                selectModeForRefreshRate(output, targetRefreshHz);
+                 if (active)
+                     qInfo().nospace() << "qtmir.fold: using output " << output.id.as_value()
+                                       << (folded ? " (cover)" : " (inner)");
+             });
+         const bool coverActive = found && folded;
+         // switch the active panel on (once the shell has drawn on it), then the other one off
+diff --git a/src/platforms/mirserver/screenscontroller.cpp b/src/platforms/mirserver/screenscontroller.cpp
+index 781f7c1..18bdf15 100644
+--- a/src/platforms/mirserver/screenscontroller.cpp
++++ b/src/platforms/mirserver/screenscontroller.cpp
+@@ -42,7 +42,7 @@
+
+ namespace mg = mir::graphics;
+
+-namespace qtmir { bool qtmirFoldablePanels(); bool qtmirCompositing(); bool qtmirDisplayOn(); void qtmirMarkDeferredSwitch(); }
++namespace qtmir { bool qtmirFoldablePanels(); bool qtmirCompositing(); bool qtmirDisplayOn(); void qtmirMarkDeferredSwitch(); int qtmirPreferredRefreshRateHz(); }
+
+ // Foldables (QTMIR_FOLDABLE_PANELS=1): watch the lid switch of the Hall sensor
+ // input device and re-apply the display configuration when the phone is folded
+@@ -228,6 +228,7 @@ private:
+     {
+         int fd = -1;
+         int last = -1;
++        int lastRate = qtmir::qtmirPreferredRefreshRateHz();
+         while (!m_stop) {
+             if (fd < 0) {
+                 fd = openLidDevice();
+@@ -242,7 +243,7 @@ private:
+             }
+
+             pollfd pfd{fd, POLLIN, 0};
+-            const int r = ::poll(&pfd, 1, m_pending ? 100 : 500);
++            const int r = ::poll(&pfd, 1, (m_pending || m_ratePending) ? 100 : 250);
+             if (r < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                 ::close(fd);            // device went away
+                 fd = -1;
+@@ -257,12 +258,24 @@ private:
+                     const int now = lidState(fd);
+                     if (now >= 0 && now != last) {
+                         last = now;
++                        lastRate = qtmir::qtmirPreferredRefreshRateHz();
++                        m_ratePending = false;
+                         qInfo().nospace() << "qtmir.fold: display on, applying the "
+                                           << (now ? "fold" : "unfold") << " made while it was off";
+                         qtmir::qtmirMarkDeferredSwitch();
+                         switchPanels(fd);
+                     }
+                 }
++                const int rateNow = qtmir::qtmirPreferredRefreshRateHz();
++                if (rateNow != lastRate || m_ratePending) {
++                    if (!qtmir::qtmirDisplayOn()) {
++                        m_ratePending = true;
++                    } else {
++                        lastRate = rateNow;
++                        m_ratePending = false;
++                        m_onFoldChanged();
++                    }
++                }
+                 continue;
+             }
+
+@@ -296,6 +309,8 @@ private:
+             }
+             m_pending = false;
+             last = now;
++            lastRate = qtmir::qtmirPreferredRefreshRateHz();
++            m_ratePending = false;
+             qInfo().nospace() << "qtmir.fold: lid " << (now ? "closed" : "open")
+                               << ", re-applying display configuration";
+             switchPanels(fd);
+@@ -307,6 +322,7 @@ private:
+     std::function<void()> m_onFoldChanged;
+     std::atomic<bool> m_stop{false};
+     bool m_pending{false};      // felix: a lid change waits for the display to be on
++    bool m_ratePending{false};  // felix: a refresh-rate change waits for the display to be on
+     std::thread m_thread;
+     static std::atomic<int> s_instances;
+ };
