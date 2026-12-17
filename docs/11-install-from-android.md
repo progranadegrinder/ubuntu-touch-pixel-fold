@@ -6,9 +6,9 @@ the whole system and **erases all user data**. For updating a device that
 already runs the port without wiping it, see
 [10-updating-a-running-device.md](10-updating-a-running-device.md) instead.
 
-> **Status:** work in progress, no public images yet — you build the images
-> yourself (see step 4). This is for people comfortable with `fastboot` and a
-> Linux build environment.
+> **Using the prebuilt images? Follow [INSTALL.md](../INSTALL.md) instead**: one page with
+> every command. This page has the background, and the path for people who build the
+> images themselves.
 
 ## Prerequisites
 
@@ -30,6 +30,10 @@ can **permanently brick** the device.
 - Keep the stock **Android 17 bootloader and baseband**. Everything here flashes
   on top of them.
 - `vbmeta` is only ever flashed with verification disabled.
+
+> **Check the slot first.** `fastboot getvar current-slot` must say `a`. If it says `b`,
+> stop: see "Check the slot" in [INSTALL.md](../INSTALL.md). Slot A may hold an older
+> bootloader, and switching to it can leave the phone unable to start.
 
 ## Step 1 — Unlock the bootloader (erases data)
 

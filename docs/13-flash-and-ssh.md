@@ -19,6 +19,10 @@ partitions are only writable in one of them.
 
 ## Flash (slot A; never touch bootloader/radio — anti-rollback = 2)
 
+> **Check the slot first.** `fastboot getvar current-slot` must say `a`. If it says `b`,
+> stop: see "Check the slot" in [INSTALL.md](../INSTALL.md). Slot A may hold an older
+> bootloader, and switching to it can leave the phone unable to start.
+
 **0. Coming from Android: verified boot off, in the BOOTLOADER.** The stock
 `vbmeta` has the verification on. Use the `vbmeta.img` of the Android 16 factory
 image you flashed as the base. Not needed if the phone already ran this port:
