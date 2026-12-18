@@ -1,0 +1,37 @@
+From 041ae65624f34cf02674af316c07d61ab7224725 Mon Sep 17 00:00:00 2001
+From: progranadegrinder <5157451+progranadegrinder@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 18:01:08 -0600
+Subject: [PATCH] Panel: handle a pending contact lookup and focus the live
+ dialer
+
+---
+ qml/Panel/ActiveCallHint.qml | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/qml/Panel/ActiveCallHint.qml b/qml/Panel/ActiveCallHint.qml
+index f2ffbbb..a242685 100644
+--- a/qml/Panel/ActiveCallHint.qml
++++ b/qml/Panel/ActiveCallHint.qml
+@@ -53,6 +53,10 @@ Item {
+     }
+ 
+     function showLiveCall() {
++        var application = ApplicationManager.findApplication("lomiri-dialer-app");
++        if (application) {
++            ApplicationManager.requestFocusApplication("lomiri-dialer-app");
++        }
+         Qt.openUrlExternally("dialer:///?view=liveCall");
+     }
+ 
+@@ -91,6 +95,8 @@ Item {
+                         return "";
+                     } else if (d.activeCall.isConference) {
+                         return i18n.tr("Conference");
++                    } else if (!contactWatcher) {
++                        return d.activeCall.phoneNumber ? d.activeCall.phoneNumber : "";
+                     } else {
+                         return contactWatcher.alias !== "" ? contactWatcher.alias : contactWatcher.phoneNumber;
+                     }
+-- 
+2.56.1.windows.1
+
