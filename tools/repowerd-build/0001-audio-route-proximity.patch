@@ -1,0 +1,568 @@
+From dee6c9951386ab9cab989294ad3970aeb6fff4e6 Mon Sep 17 00:00:00 2001
+From: progranadegrinder <5157451+progranadegrinder@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 18:01:07 -0600
+Subject: [PATCH] Follow call audio routing when handling proximity blanking
+
+---
+ data/dbus-configs/com.lomiri.Repowerd.conf |  7 +++
+ src/adapters/unity_screen_service.cpp      | 62 +++++++++++++++++++++-
+ src/adapters/unity_screen_service.h        |  8 +++
+ src/core/client_requests.h                 |  7 +++
+ src/core/daemon.cpp                        | 18 +++++++
+ src/core/default_state_machine.cpp         | 34 +++++++++++-
+ src/core/default_state_machine.h           |  4 ++
+ src/core/null_state_machine.h              |  2 +
+ src/core/state_machine.h                   |  2 +
+ tests/core-tests/acceptance_test.cpp       | 14 +++++
+ tests/core-tests/acceptance_test.h         |  4 ++
+ tests/core-tests/fake_client_requests.cpp  | 42 ++++++++++++++-
+ tests/core-tests/fake_client_requests.h    | 12 +++++
+ tests/core-tests/test_daemon.cpp           |  2 +
+ tests/core-tests/test_voice_call.cpp       | 47 ++++++++++++++++
+ 15 files changed, 262 insertions(+), 3 deletions(-)
+
+diff --git a/data/dbus-configs/com.lomiri.Repowerd.conf b/data/dbus-configs/com.lomiri.Repowerd.conf
+index 7d0a183..fd9d2d4 100644
+--- a/data/dbus-configs/com.lomiri.Repowerd.conf
++++ b/data/dbus-configs/com.lomiri.Repowerd.conf
+@@ -51,6 +51,13 @@
+ 	   send_interface="com.lomiri.Repowerd"
+ 	   send_type="method_call" send_member="userAutobrightnessEnable" />
+ 
++    <allow send_destination="com.lomiri.Repowerd"
++	   send_interface="com.lomiri.Repowerd"
++	   send_type="method_call" send_member="enableProximityHandling" />
++    <allow send_destination="com.lomiri.Repowerd"
++	   send_interface="com.lomiri.Repowerd"
++	   send_type="method_call" send_member="disableProximityHandling" />
++
+   </policy>
+ 
+   <!-- Allow any user at console (adb shell) to send commands this is
+diff --git a/src/adapters/unity_screen_service.cpp b/src/adapters/unity_screen_service.cpp
+index a9cb3c5..f79ab4d 100644
+--- a/src/adapters/unity_screen_service.cpp
++++ b/src/adapters/unity_screen_service.cpp
+@@ -160,6 +160,12 @@ char const* const dbus_repowerd_service_introspection = R"(
+            autobrightness is supported, in that order -->
+       <arg type='(iiiib)' name='params' direction="out" />
+     </method>
++    <method name='enableProximityHandling'>
++      <arg type='s' name='name' direction='in' />
++    </method>
++    <method name='disableProximityHandling'>
++      <arg type='s' name='name' direction='in' />
++    </method>
+     <signal name='Wakeup'>
+     </signal>
+   </interface>
+@@ -199,6 +205,8 @@ repowerd::UnityScreenService::UnityScreenService(
+       notification_done_handler{null_arg2_handler},
+       allow_suspend_handler{null_arg2_handler},
+       disallow_suspend_handler{null_arg2_handler},
++      enable_proximity_handling_handler{null_arg2_handler},
++      disable_proximity_handling_handler{null_arg2_handler},
+       started{false},
+       high_brightness_mode{hbm},
+       next_keep_display_on_id{1},
+@@ -409,6 +417,26 @@ repowerd::UnityScreenService::register_disallow_suspend_handler(
+         [this] { disallow_suspend_handler = null_arg2_handler; }};
+ }
+ 
++repowerd::HandlerRegistration
++repowerd::UnityScreenService::register_enable_proximity_handling_handler(
++    EnableProximityHandlingHandler const& handler)
++{
++    return EventLoopHandlerRegistration{
++        dbus_event_loop,
++        [this, &handler] { enable_proximity_handling_handler = handler; },
++        [this] { enable_proximity_handling_handler = null_arg2_handler; }};
++}
++
++repowerd::HandlerRegistration
++repowerd::UnityScreenService::register_disable_proximity_handling_handler(
++    DisableProximityHandlingHandler const& handler)
++{
++    return EventLoopHandlerRegistration{
++        dbus_event_loop,
++        [this, &handler] { disable_proximity_handling_handler = handler; },
++        [this] { disable_proximity_handling_handler = null_arg2_handler; }};
++}
++
+ 
+ void repowerd::UnityScreenService::notify_display_power_on(
+     DisplayPowerChangeReason reason)
+@@ -603,6 +631,31 @@ void repowerd::UnityScreenService::dbus_method_call(
+                 params.default_value,
+                 params.autobrightness_supported));
+     }
++    else if (method_name == "enableProximityHandling")
++    {
++        char const* name{""};
++        g_variant_get(parameters, "(&s)", &name);
++
++        log->logDebug(log_tag, "dbus_enableProximityHandling(%s,%s)", sender.c_str(), name);
++        proximity_handling_disabled_clients.erase(sender);
++        if (proximity_handling_disabled_clients.empty())
++        {
++            enable_proximity_handling_handler(name, pid);
++        }
++
++        g_dbus_method_invocation_return_value(invocation, NULL);
++    }
++    else if (method_name == "disableProximityHandling")
++    {
++        char const* name{""};
++        g_variant_get(parameters, "(&s)", &name);
++
++        log->logDebug(log_tag, "dbus_disableProximityHandling(%s,%s)", sender.c_str(), name);
++        proximity_handling_disabled_clients.insert(sender);
++        disable_proximity_handling_handler(name, pid);
++
++        g_dbus_method_invocation_return_value(invocation, NULL);
++    }
+     else if (method_name == "getDoubleTapToWakeEnabled")
+     {
+         auto enabled = dbus_getDoubleTapToWakeEnabled();
+@@ -708,7 +761,8 @@ void repowerd::UnityScreenService::dbus_NameOwnerChanged(
+ {
+     if (keep_display_on_ids.find(name) != keep_display_on_ids.end() ||
+         request_sys_state_ids.find(name) != request_sys_state_ids.end() ||
+-        active_notifications.find(name) != active_notifications.end())
++        active_notifications.find(name) != active_notifications.end() ||
++        proximity_handling_disabled_clients.find(name) != proximity_handling_disabled_clients.end())
+     {
+         log->logDebug(log_tag, "dbus_NameOwnerChanged(%s,%s,%s)",
+                  name.c_str(), old_owner.c_str(), new_owner.c_str());
+@@ -729,6 +783,12 @@ void repowerd::UnityScreenService::dbus_NameOwnerChanged(
+         auto const num_notifications_removed = active_notifications.erase(name);
+         for (auto i = 0u; i < num_notifications_removed; ++i)
+             notification_done_handler(notification_id(name, i), 0);
++
++        if (proximity_handling_disabled_clients.erase(name) > 0 &&
++            proximity_handling_disabled_clients.empty())
++        {
++            enable_proximity_handling_handler("disconnect", 0);
++        }
+     }
+ }
+ 
+diff --git a/src/adapters/unity_screen_service.h b/src/adapters/unity_screen_service.h
+index 37d0a2b..1077335 100644
+--- a/src/adapters/unity_screen_service.h
++++ b/src/adapters/unity_screen_service.h
+@@ -87,6 +87,11 @@ public:
+     HandlerRegistration register_disallow_suspend_handler(
+         AllowSuspendHandler const& handler) override;
+ 
++    HandlerRegistration register_enable_proximity_handling_handler(
++        EnableProximityHandlingHandler const& handler) override;
++    HandlerRegistration register_disable_proximity_handling_handler(
++        DisableProximityHandlingHandler const& handler) override;
++
+     void notify_display_power_on(DisplayPowerChangeReason reason) override;
+     void notify_display_power_off(DisplayPowerChangeReason reason) override;
+ 
+@@ -170,6 +175,8 @@ private:
+     NotificationDoneHandler notification_done_handler;
+     AllowSuspendHandler allow_suspend_handler;
+     DisallowSuspendHandler disallow_suspend_handler;
++    EnableProximityHandlingHandler enable_proximity_handling_handler;
++    DisableProximityHandlingHandler disable_proximity_handling_handler;
+ 
+     bool started;
+ 
+@@ -180,6 +187,7 @@ private:
+         const pid_t pid;
+     } keep_display_on_data_t;
+     std::unordered_multimap<std::string,keep_display_on_data_t> keep_display_on_ids;
++    std::unordered_set<std::string> proximity_handling_disabled_clients;
+     int32_t next_keep_display_on_id;
+ 
+     typedef struct {
+diff --git a/src/core/client_requests.h b/src/core/client_requests.h
+index 30b12a2..7349c54 100644
+--- a/src/core/client_requests.h
++++ b/src/core/client_requests.h
+@@ -38,6 +38,8 @@ using DisableAutobrightnessHandler = std::function<void(pid_t)>;
+ using SetHighBrightnessModeEnabledHandler = std::function<void(bool, pid_t)>;
+ using DisallowSuspendHandler = std::function<void(std::string const&, pid_t)>;
+ using AllowSuspendHandler = std::function<void(std::string const&, pid_t)>;
++using EnableProximityHandlingHandler = std::function<void(std::string const&, pid_t)>;
++using DisableProximityHandlingHandler = std::function<void(std::string const&, pid_t)>;
+ 
+ class ClientRequests
+ {
+@@ -67,6 +69,11 @@ public:
+     virtual HandlerRegistration register_disallow_suspend_handler(
+         AllowSuspendHandler const& handler) = 0;
+ 
++    virtual HandlerRegistration register_enable_proximity_handling_handler(
++        EnableProximityHandlingHandler const& handler) = 0;
++    virtual HandlerRegistration register_disable_proximity_handling_handler(
++        DisableProximityHandlingHandler const& handler) = 0;
++
+ protected:
+     ClientRequests() = default;
+     ClientRequests (ClientRequests const&) = default;
+diff --git a/src/core/daemon.cpp b/src/core/daemon.cpp
+index 48847e2..a0f4a0c 100644
+--- a/src/core/daemon.cpp
++++ b/src/core/daemon.cpp
+@@ -233,6 +233,24 @@ repowerd::Daemon::register_event_handlers()
+                     [this] (Session* s) { s->state_machine->handle_no_active_call(); });
+             }));
+ 
++    registrations.push_back(
++        client_requests->register_enable_proximity_handling_handler(
++            [this] (std::string const&, pid_t pid)
++            {
++                enqueue_action_to_sessions(
++                    sessions_for_pid(pid),
++                    [this] (Session* s) { s->state_machine->handle_enable_proximity_handling(); });
++            }));
++
++    registrations.push_back(
++        client_requests->register_disable_proximity_handling_handler(
++            [this] (std::string const&, pid_t pid)
++            {
++                enqueue_action_to_sessions(
++                    sessions_for_pid(pid),
++                    [this] (Session* s) { s->state_machine->handle_disable_proximity_handling(); });
++            }));
++
+     registrations.push_back(
+         client_requests->register_set_normal_brightness_value_handler(
+             [this] (double value, pid_t pid)
+diff --git a/src/core/default_state_machine.cpp b/src/core/default_state_machine.cpp
+index e5b3598..0b682de 100644
+--- a/src/core/default_state_machine.cpp
++++ b/src/core/default_state_machine.cpp
+@@ -205,6 +205,8 @@ void repowerd::DefaultStateMachine::handle_active_call()
+ {
+     log->logDebug(log_tag, "handle_active_call");
+ 
++    active_call = true;
++
+     if (display_power_mode == DisplayPowerMode::on)
+     {
+         brighten_display();
+@@ -215,13 +217,19 @@ void repowerd::DefaultStateMachine::handle_active_call()
+         turn_on_display_with_normal_timeout(DisplayPowerChangeReason::call);
+     }
+ 
+-    enable_proximity(ProximityEnablement::until_disabled);
++    if (!proximity_handling_disabled)
++    {
++        enable_proximity(ProximityEnablement::until_disabled);
++    }
+ }
+ 
+ void repowerd::DefaultStateMachine::handle_no_active_call()
+ {
+     log->logDebug(log_tag, "handle_no_active_call");
+ 
++    active_call = false;
++    proximity_handling_disabled = false;
++
+     if (display_power_mode == DisplayPowerMode::on)
+     {
+         brighten_display();
+@@ -243,6 +251,30 @@ void repowerd::DefaultStateMachine::handle_no_active_call()
+     disable_proximity(ProximityEnablement::until_disabled);
+ }
+ 
++void repowerd::DefaultStateMachine::handle_enable_proximity_handling()
++{
++    log->logDebug(log_tag, "handle_enable_proximity_handling");
++
++    proximity_handling_disabled = false;
++    if (active_call)
++    {
++        enable_proximity(ProximityEnablement::until_disabled);
++    }
++}
++
++void repowerd::DefaultStateMachine::handle_disable_proximity_handling()
++{
++    log->logDebug(log_tag, "handle_disable_proximity_handling");
++
++    proximity_handling_disabled = true;
++    disable_proximity(ProximityEnablement::until_disabled);
++    if (display_power_mode == DisplayPowerMode::off &&
++        display_power_mode_reason == DisplayPowerChangeReason::proximity)
++    {
++        turn_on_display_with_normal_timeout(DisplayPowerChangeReason::call);
++    }
++}
++
+ void repowerd::DefaultStateMachine::handle_enable_inactivity_timeout()
+ {
+     log->logDebug(log_tag, "handle_enable_inactivity_timeout");
+diff --git a/src/core/default_state_machine.h b/src/core/default_state_machine.h
+index 47c6679..4bf434f 100644
+--- a/src/core/default_state_machine.h
++++ b/src/core/default_state_machine.h
+@@ -37,6 +37,8 @@ public:
+ 
+     void handle_active_call() override;
+     void handle_no_active_call() override;
++    void handle_enable_proximity_handling() override;
++    void handle_disable_proximity_handling() override;
+ 
+     void handle_enable_inactivity_timeout() override;
+     void handle_disable_inactivity_timeout() override;
+@@ -162,6 +164,8 @@ private:
+ 
+     std::array<bool,InactivityTimeoutAllowance::count> inactivity_timeout_allowances;
+     std::array<bool,ProximityEnablement::count> proximity_enablements;
++    bool active_call{false};
++    bool proximity_handling_disabled{false};
+     DisplayPowerMode display_power_mode;
+     DisplayPowerMode display_power_mode_at_power_button_press;
+     DisplayPowerChangeReason display_power_mode_reason;
+diff --git a/src/core/null_state_machine.h b/src/core/null_state_machine.h
+index 88231a4..b8e1bf7 100644
+--- a/src/core/null_state_machine.h
++++ b/src/core/null_state_machine.h
+@@ -30,6 +30,8 @@ public:
+ 
+     void handle_active_call() override {}
+     void handle_no_active_call() override {}
++    void handle_enable_proximity_handling() override {}
++    void handle_disable_proximity_handling() override {}
+ 
+     void handle_enable_inactivity_timeout() override {}
+     void handle_disable_inactivity_timeout() override {}
+diff --git a/src/core/state_machine.h b/src/core/state_machine.h
+index 450c705..791e203 100644
+--- a/src/core/state_machine.h
++++ b/src/core/state_machine.h
+@@ -37,6 +37,8 @@ public:
+ 
+     virtual void handle_active_call() = 0;
+     virtual void handle_no_active_call() = 0;
++    virtual void handle_enable_proximity_handling() = 0;
++    virtual void handle_disable_proximity_handling() = 0;
+ 
+     virtual void handle_enable_inactivity_timeout() = 0;
+     virtual void handle_disable_inactivity_timeout() = 0;
+diff --git a/tests/core-tests/acceptance_test.cpp b/tests/core-tests/acceptance_test.cpp
+index e197b37..65b2fb3 100644
+--- a/tests/core-tests/acceptance_test.cpp
++++ b/tests/core-tests/acceptance_test.cpp
+@@ -283,6 +283,20 @@ void rt::AcceptanceTestBase::client_request_disallow_suspend(
+     daemon.flush();
+ }
+ 
++void rt::AcceptanceTestBase::client_request_enable_proximity_handling(
++    std::string const& name, pid_t pid)
++{
++    config.the_fake_client_requests()->emit_enable_proximity_handling(name, pid);
++    daemon.flush();
++}
++
++void rt::AcceptanceTestBase::client_request_disable_proximity_handling(
++    std::string const& name, pid_t pid)
++{
++    config.the_fake_client_requests()->emit_disable_proximity_handling(name, pid);
++    daemon.flush();
++}
++
+ void rt::AcceptanceTestBase::client_setting_set_inactivity_behavior(
+         PowerAction power_action,
+         PowerSupply power_supply,
+diff --git a/tests/core-tests/acceptance_test.h b/tests/core-tests/acceptance_test.h
+index d14bfda..03ebedc 100644
+--- a/tests/core-tests/acceptance_test.h
++++ b/tests/core-tests/acceptance_test.h
+@@ -79,6 +79,10 @@ struct AcceptanceTestBase
+         std::string const& id = "AcceptanceTestId", pid_t pid = default_pid);
+     void client_request_disallow_suspend(
+         std::string const& id = "AcceptanceTestId", pid_t pid = default_pid);
++    void client_request_enable_proximity_handling(
++        std::string const& name = "lomiri-telephony-service-handler", pid_t pid = default_pid);
++    void client_request_disable_proximity_handling(
++        std::string const& name = "lomiri-telephony-service-handler", pid_t pid = default_pid);
+     void client_setting_set_inactivity_behavior(
+         PowerAction power_action,
+         PowerSupply power_supply,
+diff --git a/tests/core-tests/fake_client_requests.cpp b/tests/core-tests/fake_client_requests.cpp
+index a307126..29ad69f 100644
+--- a/tests/core-tests/fake_client_requests.cpp
++++ b/tests/core-tests/fake_client_requests.cpp
+@@ -33,7 +33,9 @@ rt::FakeClientRequests::FakeClientRequests()
+       disable_autobrightness_handler{null_arg_handler},
+       enable_autobrightness_handler{null_arg_handler},
+       set_high_brightness_mode_enabled_handler{null_arg2_handler},
+-      set_normal_brightness_value_handler{null_arg2_handler}
++      set_normal_brightness_value_handler{null_arg2_handler},
++      enable_proximity_handling_handler{null_arg2_handler},
++      disable_proximity_handling_handler{null_arg2_handler}
+ {
+ }
+ 
+@@ -159,6 +161,32 @@ repowerd::HandlerRegistration rt::FakeClientRequests::register_disallow_suspend_
+         }};
+ }
+ 
++repowerd::HandlerRegistration rt::FakeClientRequests::register_enable_proximity_handling_handler(
++    EnableProximityHandlingHandler const& handler)
++{
++    mock.register_enable_proximity_handling_handler(handler);
++    enable_proximity_handling_handler = handler;
++    return HandlerRegistration{
++        [this]
++        {
++            mock.unregister_enable_proximity_handling_handler();
++            enable_proximity_handling_handler = null_arg2_handler;
++        }};
++}
++
++repowerd::HandlerRegistration rt::FakeClientRequests::register_disable_proximity_handling_handler(
++    DisableProximityHandlingHandler const& handler)
++{
++    mock.register_disable_proximity_handling_handler(handler);
++    disable_proximity_handling_handler = handler;
++    return HandlerRegistration{
++        [this]
++        {
++            mock.unregister_disable_proximity_handling_handler();
++            disable_proximity_handling_handler = null_arg2_handler;
++        }};
++}
++
+ void rt::FakeClientRequests::emit_disable_inactivity_timeout(
+     std::string const& id, pid_t pid)
+ {
+@@ -208,3 +236,15 @@ void rt::FakeClientRequests::emit_disallow_suspend(
+ {
+     disallow_suspend_handler(id, pid);
+ }
++
++void rt::FakeClientRequests::emit_enable_proximity_handling(
++    std::string const& name, pid_t pid)
++{
++    enable_proximity_handling_handler(name, pid);
++}
++
++void rt::FakeClientRequests::emit_disable_proximity_handling(
++    std::string const& name, pid_t pid)
++{
++    disable_proximity_handling_handler(name, pid);
++}
+diff --git a/tests/core-tests/fake_client_requests.h b/tests/core-tests/fake_client_requests.h
+index 403b29d..6e54f4c 100644
+--- a/tests/core-tests/fake_client_requests.h
++++ b/tests/core-tests/fake_client_requests.h
+@@ -55,6 +55,10 @@ public:
+         AllowSuspendHandler const& handler) override;
+     HandlerRegistration register_disallow_suspend_handler(
+         DisallowSuspendHandler const& handler) override;
++    HandlerRegistration register_enable_proximity_handling_handler(
++        EnableProximityHandlingHandler const& handler) override;
++    HandlerRegistration register_disable_proximity_handling_handler(
++        DisableProximityHandlingHandler const& handler) override;
+ 
+     void emit_disable_inactivity_timeout(std::string const& id, pid_t pid = default_pid);
+     void emit_enable_inactivity_timeout(std::string const& id, pid_t pid = default_pid);
+@@ -65,6 +69,8 @@ public:
+     void emit_set_high_brightness_mode_enabled(bool enable, pid_t pid = default_pid);
+     void emit_allow_suspend(std::string const& id, pid_t pid = default_pid);
+     void emit_disallow_suspend(std::string const& id, pid_t pid = default_pid);
++    void emit_enable_proximity_handling(std::string const& name, pid_t pid = default_pid);
++    void emit_disable_proximity_handling(std::string const& name, pid_t pid = default_pid);
+ 
+     struct Mock
+     {
+@@ -88,6 +94,10 @@ public:
+         MOCK_METHOD0(unregister_allow_suspend_handler, void());
+         MOCK_METHOD1(register_disallow_suspend_handler, void(DisallowSuspendHandler const&));
+         MOCK_METHOD0(unregister_disallow_suspend_handler, void());
++        MOCK_METHOD1(register_enable_proximity_handling_handler, void(EnableProximityHandlingHandler const&));
++        MOCK_METHOD0(unregister_enable_proximity_handling_handler, void());
++        MOCK_METHOD1(register_disable_proximity_handling_handler, void(DisableProximityHandlingHandler const&));
++        MOCK_METHOD0(unregister_disable_proximity_handling_handler, void());
+     };
+     testing::NiceMock<Mock> mock;
+ 
+@@ -101,6 +111,8 @@ private:
+     SetNormalBrightnessValueHandler set_normal_brightness_value_handler;
+     AllowSuspendHandler allow_suspend_handler;
+     DisallowSuspendHandler disallow_suspend_handler;
++    EnableProximityHandlingHandler enable_proximity_handling_handler;
++    DisableProximityHandlingHandler disable_proximity_handling_handler;
+ };
+ 
+ }
+diff --git a/tests/core-tests/test_daemon.cpp b/tests/core-tests/test_daemon.cpp
+index 545ca1d..b762000 100644
+--- a/tests/core-tests/test_daemon.cpp
++++ b/tests/core-tests/test_daemon.cpp
+@@ -81,6 +81,8 @@ struct MockStateMachine : public repowerd::StateMachine
+ 
+     MOCK_METHOD0(handle_proximity_far, void());
+     MOCK_METHOD0(handle_proximity_near, void());
++    MOCK_METHOD0(handle_enable_proximity_handling, void());
++    MOCK_METHOD0(handle_disable_proximity_handling, void());
+ 
+     MOCK_METHOD0(handle_enable_inactivity_timeout, void());
+     MOCK_METHOD0(handle_disable_inactivity_timeout, void());
+diff --git a/tests/core-tests/test_voice_call.cpp b/tests/core-tests/test_voice_call.cpp
+index 567e42d..43155ec 100644
+--- a/tests/core-tests/test_voice_call.cpp
++++ b/tests/core-tests/test_voice_call.cpp
+@@ -257,3 +257,50 @@ TEST_F(AVoiceCall, done_is_logged)
+ 
+     EXPECT_TRUE(log_contains_line({"no_active_call"}));
+ }
++
++TEST_F(AVoiceCall, disables_proximity_events_when_proximity_handling_disabled)
++{
++    emit_active_call();
++    client_request_disable_proximity_handling();
++
++    expect_no_display_power_change();
++    emit_proximity_state_near_if_enabled();
++    verify_expectations();
++}
++
++TEST_F(AVoiceCall, wakes_display_when_proximity_handling_disabled_while_blanked_by_proximity)
++{
++    emit_active_call();
++
++    expect_display_turns_off();
++    emit_proximity_state_near_if_enabled();
++    verify_expectations();
++
++    expect_display_turns_on();
++    client_request_disable_proximity_handling();
++    verify_expectations();
++}
++
++TEST_F(AVoiceCall, reenables_proximity_events_when_proximity_handling_enabled_during_call)
++{
++    emit_active_call();
++    client_request_disable_proximity_handling();
++    client_request_enable_proximity_handling();
++
++    expect_display_turns_off();
++    emit_proximity_state_near_if_enabled();
++    verify_expectations();
++}
++
++TEST_F(AVoiceCall, resets_proximity_handling_disabled_after_call_ends)
++{
++    emit_active_call();
++    client_request_disable_proximity_handling();
++    emit_no_active_call();
++
++    emit_active_call();
++
++    expect_display_turns_off();
++    emit_proximity_state_near_if_enabled();
++    verify_expectations();
++}
+-- 
+2.56.1.windows.1
+
